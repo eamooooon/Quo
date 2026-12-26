@@ -1,0 +1,868 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+using CodexBar.Windows.Native;
+
+namespace CodexBar.Windows.Data;
+
+/// Owns provider state for the tray/menu, refreshed natively in-process. Failed refreshes keep the previous
+/// snapshot and mark it stale, matching the Mac `UsageStore` behavior.
+public sealed class UsageStore
+{
+    private static readonly TimeSpan UsageTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan CostTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan CostCacheLifetime = TimeSpan.FromMinutes(5);
+
+    private readonly AppSettings settings;
+    private readonly Dispatcher dispatcher;
+    private readonly NativeConfigStore configStore = new();
+    private readonly AccountStore accounts = new();
+    private readonly CodexApiClient codexApi = new();
+    private readonly AntigravityApiClient antigravityApi = new();
+    private readonly CursorApiClient cursorApi;
+    private readonly DeepSeekApiClient deepSeekApi;
+    private readonly ApiKeyProvidersClient apiKeyProviders;
+    private readonly OAuthProvidersClient oauthProviders;
+    private readonly CodexLocalScanner codexScanner = new();
+    private readonly AntigravityLocalScanner antigravityScanner = new();
+    private readonly Dictionary<string, ProviderPayload> accountPayloads = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim usageGate = new(1, 1);
+    private readonly SemaphoreSlim costGate = new(1, 1);
+    private DispatcherTimer? timer;
+    private bool powerHookRegistered;
+
+    public UsageStore(AppSettings settings, Dispatcher dispatcher)
+    {
+        this.settings = settings;
+        this.dispatcher = dispatcher;
+        this.cursorApi = new CursorApiClient(this.configStore);
+        this.deepSeekApi = new DeepSeekApiClient(this.configStore);
+        this.apiKeyProviders = new ApiKeyProvidersClient(this.configStore);
+        this.oauthProviders = new OAuthProvidersClient(this.configStore);
+        this.accounts.EnsureSeededFromDisk(this.configStore);
+        this.LoadDiskCache();
+        this.RegisterPowerResumeHook();
+    }
+
+    private void RegisterPowerResumeHook()
+    {
+        if (this.powerHookRegistered)
+        {
+            return;
+        }
+        this.powerHookRegistered = true;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += (_, args) =>
+        {
+            if (args.Mode == Microsoft.Win32.PowerModes.Resume)
+            {
+                // Re-arm periodic timer and trigger a refresh shortly after waking from sleep.
+                this.dispatcher.BeginInvoke(() =>
+                {
+                    this.StartTimer();
+                    _ = this.RefreshAsync();
+                });
+            }
+        };
+    }
+
+    public event Action? Changed;
+
+    public IReadOnlyList<ProviderCatalogEntry> Catalog { get; private set; } = Array.Empty<ProviderCatalogEntry>();
+
+    public Dictionary<string, ProviderPayload> Payloads { get; } = new();
+
+    public Dictionary<string, CostPayload> Costs { get; } = new();
+
+    public Dictionary<string, string> Errors { get; } = new();
+
+    public HashSet<string> StaleProviders { get; } = new();
+
+    public string? CatalogError { get; private set; }
+
+    public string? CostError { get; private set; }
+
+    public DateTimeOffset? LastRefresh { get; private set; }
+
+    public DateTimeOffset? LastCostRefresh { get; private set; }
+
+    public bool IsRefreshing { get; private set; }
+
+    public bool IsRefreshingCost { get; private set; }
+
+    public IReadOnlyList<ProviderCatalogEntry> EnabledProviders() =>
+        this.Catalog.Where(entry => entry.Enabled).ToList();
+
+    public ProviderCatalogEntry? Entry(string provider) =>
+        this.Catalog.FirstOrDefault(entry => entry.Provider == provider);
+
+    public ProviderPayload? Payload(string provider) =>
+        this.Payloads.TryGetValue(provider, out var payload) ? payload : null;
+
+    public CostPayload? Cost(string provider) =>
+        this.Costs.TryGetValue(provider, out var cost) ? cost : null;
+
+    public string? Error(string provider) => this.Errors.TryGetValue(provider, out var error) ? error : null;
+
+    public bool IsStale(string provider) => this.StaleProviders.Contains(provider);
+
+    public void StartTimer()
+    {
+        this.timer?.Stop();
+        var interval = this.settings.RefreshInterval;
+        if (interval == null)
+        {
+            this.timer = null;
+            return;
+        }
+        this.timer = new DispatcherTimer(DispatcherPriority.Normal, this.dispatcher) { Interval = interval.Value };
+        this.timer.Tick += async (_, _) =>
+        {
+            try
+            {
+                await this.RefreshAsync();
+            }
+            catch (Exception error)
+            {
+                App.Log(error);
+            }
+        };
+        this.timer.Start();
+    }
+
+    public Task LoadCatalogAsync()
+    {
+        try
+        {
+            this.Catalog = this.configStore.BuildCatalog();
+            this.CatalogError = null;
+        }
+        catch (Exception error)
+        {
+            this.CatalogError = error.Message;
+        }
+        this.NotifyChanged();
+        return Task.CompletedTask;
+    }
+
+    private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(20);
+    private DispatcherTimer? retryTimer;
+
+    /// Windows Foundation reports transport failures as bare NSURLErrorDomain codes; keep them readable.
+    public static string FriendlyError(string message)
+    {
+        // A proxy or CDN challenge answers with an HTML page; show the status line, not the markup.
+        var html = System.Text.RegularExpressions.Regex.Match(message, @"^(.*?\b\d{3})\b[^<]*<\s*(!doctype|html)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+        if (html.Success)
+        {
+            return $"{html.Groups[1].Value.Trim().TrimEnd(':')}: {Localization.L("windows_error_html")}";
+        }
+        var match = System.Text.RegularExpressions.Regex.Match(message, @"NSURLErrorDomain error (-?\d+)");
+        if (!match.Success)
+        {
+            if (message.Contains("schannel", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("SSL connection", StringComparison.OrdinalIgnoreCase))
+            {
+                return Localization.L("windows_error_tls");
+            }
+            return message;
+        }
+        var key = match.Groups[1].Value switch
+        {
+            "-1001" => "windows_error_timeout",
+            "-1003" or "-1004" or "-1005" or "-1009" => "windows_error_offline",
+            "-1200" or "-1202" or "-1206" => "windows_error_tls",
+            _ => null,
+        };
+        if (key == null)
+        {
+            return message;
+        }
+        var operationIndex = message.IndexOf("The operation", StringComparison.Ordinal);
+        var prefix = operationIndex > 0 ? message[..operationIndex].Trim() : "";
+        return string.IsNullOrEmpty(prefix) ? Localization.L(key) : $"{prefix.TrimEnd(':')}: {Localization.L(key)}";
+    }
+
+    private static bool IsTransient(string message) =>
+        System.Text.RegularExpressions.Regex.IsMatch(message, @"NSURLErrorDomain error -1(00[1-9]|20\d)|schannel|SSL connection|timed out|<\s*(!doctype|html)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// One quick retry after transient network failures; the regular interval still applies afterwards.
+    private void ScheduleTransientRetry()
+    {
+        if (this.retryTimer != null)
+        {
+            return;
+        }
+        this.retryTimer = new DispatcherTimer(TransientRetryDelay, DispatcherPriority.Background, async (_, _) =>
+        {
+            this.retryTimer?.Stop();
+            this.retryTimer = null;
+            await this.RefreshAsync(includeCost: false, isRetry: true);
+        }, this.dispatcher);
+        this.retryTimer.Start();
+    }
+
+    public async Task RefreshAsync(bool includeCost = true, bool isRetry = false)
+    {
+        if (!await this.usageGate.WaitAsync(0))
+        {
+            return;
+        }
+        var transientFailure = false;
+        try
+        {
+            this.IsRefreshing = true;
+            this.NotifyChanged();
+            if (this.Catalog.Count == 0)
+            {
+                await this.LoadCatalogAsync();
+            }
+            if (this.EnabledProviders().Count > 0)
+            {
+                await this.FetchUsageAsync();
+            }
+            this.LastRefresh = DateTimeOffset.Now;
+            transientFailure = this.Errors.Values.Any(IsTransient);
+            foreach (var key in this.Errors.Keys.ToList())
+            {
+                this.Errors[key] = FriendlyError(this.Errors[key]);
+            }
+        }
+        catch (Exception error)
+        {
+            App.Log(error);
+            this.MarkAllStale(FriendlyError(error.Message));
+        }
+        finally
+        {
+            this.IsRefreshing = false;
+            this.usageGate.Release();
+            this.NotifyChanged();
+        }
+        if (transientFailure && !isRetry)
+        {
+            this.ScheduleTransientRetry();
+        }
+        if (includeCost)
+        {
+            _ = this.RefreshCostAsync(force: false);
+        }
+    }
+
+    /// Fetches enabled providers concurrently in-process via native C# clients.
+    private async Task FetchUsageAsync()
+    {
+        this.accounts.EnsureSeededFromDisk(this.configStore);
+        var enabled = this.EnabledProviders();
+        var tasks = enabled.Select(entry => this.FetchNativeUsageSingleAsync(entry.Provider)).ToList();
+
+        var results = await Task.WhenAll(tasks);
+        foreach (var (payload, accountId) in results)
+        {
+            this.ApplyUsagePayload(payload, accountId);
+        }
+        this.SaveStateSnapshot();
+    }
+
+    private async Task<(ProviderPayload Payload, string? AccountId)> FetchNativeUsageSingleAsync(string provider)
+    {
+        using var cts = new CancellationTokenSource(UsageTimeout);
+        var active = this.accounts.GetActiveAccount(provider);
+        ProviderPayload payload = provider switch
+        {
+            "codex" => await this.codexApi.FetchAsync(active, this.accounts, cts.Token),
+            "antigravity" => await this.antigravityApi.FetchAsync(active, this.accounts, cts.Token),
+            "cursor" => await this.cursorApi.FetchStatusAsync(active, cts.Token),
+            "deepseek" => await this.deepSeekApi.FetchAsync(active, cts.Token),
+            "claude" => await this.oauthProviders.FetchClaudeAsync(cts.Token),
+            "gemini" => await this.oauthProviders.FetchGeminiAsync(cts.Token),
+            "copilot" => await this.oauthProviders.FetchCopilotAsync(active, cts.Token),
+            "openrouter" => await this.apiKeyProviders.FetchOpenRouterAsync(active, cts.Token),
+            "kimi" => await this.apiKeyProviders.FetchKimiAsync(active, cts.Token),
+            "minimax" => await this.apiKeyProviders.FetchMiniMaxAsync(active, cts.Token),
+            "zai" => await this.apiKeyProviders.FetchZaiAsync(active, cts.Token),
+            _ => new ProviderPayload
+            {
+                Provider = provider,
+                Error = new ProviderErrorPayload { Code = 1, Message = $"Provider '{provider}' is not yet supported in native mode." },
+            },
+        };
+        return (payload, active?.Id);
+    }
+
+    private void ApplyUsagePayload(ProviderPayload payload, string? accountId = null)
+    {
+        if (payload.Provider == "cli")
+        {
+            if (payload.Error != null)
+            {
+                this.MarkAllStale(payload.Error.Message);
+            }
+            return;
+        }
+        if (payload.Error != null && payload.Usage == null)
+        {
+            this.Errors[payload.Provider] = payload.Error.Message;
+            if (this.Payloads.TryGetValue(payload.Provider, out var previous))
+            {
+                previous.Error = payload.Error;
+                this.StaleProviders.Add(payload.Provider);
+            }
+            else
+            {
+                this.Payloads[payload.Provider] = payload;
+            }
+            return;
+        }
+        this.Payloads[payload.Provider] = payload;
+        if (!string.IsNullOrEmpty(accountId))
+        {
+            this.accountPayloads[$"{payload.Provider}:{accountId}"] = payload;
+        }
+        this.Errors.Remove(payload.Provider);
+        this.StaleProviders.Remove(payload.Provider);
+    }
+
+    // ── Multi-account management ────────────────────────────────────────────
+
+    public IReadOnlyList<AccountStore.ProviderAccount> Accounts(string provider) =>
+        this.accounts.GetAccounts(provider);
+
+    public string? ActiveAccountId(string provider) =>
+        this.accounts.GetActiveAccountId(provider);
+
+    public void SelectAccount(string provider, string accountId)
+    {
+        if (!this.accounts.SetActiveAccount(provider, accountId))
+        {
+            return;
+        }
+        if (this.accountPayloads.TryGetValue($"{provider}:{accountId}", out var cached))
+        {
+            this.Payloads[provider] = cached;
+            this.Errors.Remove(provider);
+            this.StaleProviders.Remove(provider);
+        }
+        else
+        {
+            this.Payloads.Remove(provider);
+            this.Errors.Remove(provider);
+            this.StaleProviders.Remove(provider);
+        }
+        this.NotifyChanged();
+        _ = this.RefreshSingleProviderAsync(provider);
+    }
+
+    public async Task RefreshSingleProviderAsync(string provider)
+    {
+        try
+        {
+            var (payload, accountId) = await this.FetchNativeUsageSingleAsync(provider);
+            if (accountId == null || accountId == this.accounts.GetActiveAccountId(provider))
+            {
+                this.ApplyUsagePayload(payload, accountId);
+                this.SaveStateSnapshot();
+                this.NotifyChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+        }
+    }
+
+    public AccountStore.ProviderAccount? ImportCodexCliAccount()
+    {
+        var acc = this.accounts.ImportCurrentCodexCliAccount();
+        if (acc != null)
+        {
+            this.Payloads.Remove("codex");
+            this.NotifyChanged();
+            _ = this.RefreshSingleProviderAsync("codex");
+        }
+        return acc;
+    }
+
+    public AccountStore.ProviderAccount AddApiKeyAccount(string provider, string? label, string apiKey)
+    {
+        var acc = this.accounts.UpsertAccount(new AccountStore.ProviderAccount
+        {
+            Provider = provider,
+            Label = string.IsNullOrWhiteSpace(label) ? $"Key {this.accounts.GetAccounts(provider).Count + 1}" : label.Trim(),
+            ApiKey = apiKey.Trim(),
+        }, makeActive: true);
+        this.Payloads.Remove(provider);
+        this.NotifyChanged();
+        _ = this.RefreshSingleProviderAsync(provider);
+        return acc;
+    }
+
+    public AccountStore.ProviderAccount AddCookieAccount(string provider, string? label, string cookieHeader)
+    {
+        var acc = this.accounts.UpsertAccount(new AccountStore.ProviderAccount
+        {
+            Provider = provider,
+            Label = string.IsNullOrWhiteSpace(label) ? $"Account {this.accounts.GetAccounts(provider).Count + 1}" : label.Trim(),
+            CookieHeader = cookieHeader.Trim(),
+        }, makeActive: true);
+        this.Payloads.Remove(provider);
+        this.NotifyChanged();
+        _ = this.RefreshSingleProviderAsync(provider);
+        return acc;
+    }
+
+    public bool RemoveAccount(string provider, string accountId)
+    {
+        var removed = this.accounts.RemoveAccount(provider, accountId);
+        if (!removed)
+        {
+            return false;
+        }
+        this.accountPayloads.Remove($"{provider}:{accountId}");
+        var nextActive = this.accounts.GetActiveAccountId(provider);
+        if (nextActive != null && this.accountPayloads.TryGetValue($"{provider}:{nextActive}", out var cached))
+        {
+            this.Payloads[provider] = cached;
+        }
+        else
+        {
+            this.Payloads.Remove(provider);
+        }
+        this.Errors.Remove(provider);
+        this.StaleProviders.Remove(provider);
+        this.NotifyChanged();
+        if (nextActive != null)
+        {
+            _ = this.RefreshSingleProviderAsync(provider);
+        }
+        return true;
+    }
+
+    private void MarkAllStale(string message)
+    {
+        foreach (var entry in this.EnabledProviders())
+        {
+            this.Errors[entry.Provider] = message;
+            if (this.Payloads.ContainsKey(entry.Provider))
+            {
+                this.StaleProviders.Add(entry.Provider);
+            }
+        }
+    }
+
+    public async Task RefreshCostAsync(bool force)
+    {
+        if (!this.settings.TokenCostUsageEnabled)
+        {
+            return;
+        }
+        if (!force && this.LastCostRefresh is { } last && DateTimeOffset.Now - last < CostCacheLifetime)
+        {
+            return;
+        }
+        if (!await this.costGate.WaitAsync(0))
+        {
+            return;
+        }
+        try
+        {
+            var providers = this.EnabledProviders().Where(entry => entry.SupportsTokenCost).ToList();
+            if (providers.Count == 0)
+            {
+                return;
+            }
+            this.IsRefreshingCost = true;
+            this.NotifyChanged();
+
+            // Phase 1 & 2 native C# paths: scan Codex & Antigravity locally in-process (zero CLI overhead).
+            if (providers.Any(entry => entry.Provider == "codex"))
+            {
+                var nativeCodex = await Task.Run(() => this.codexScanner.Scan());
+                this.Costs["codex"] = nativeCodex.Cost;
+                var state = this.HistoryFor("codex");
+                state.History = nativeCodex.History;
+                state.LoadedAt = DateTimeOffset.Now;
+                this.SaveHistorySnapshot("codex", nativeCodex.History);
+                this.NotifyChanged();
+            }
+            if (providers.Any(entry => entry.Provider == "antigravity"))
+            {
+                var nativeAgy = await Task.Run(() => this.antigravityScanner.Scan());
+                this.Costs["antigravity"] = nativeAgy.Cost;
+                var state = this.HistoryFor("antigravity");
+                state.History = nativeAgy.History;
+                state.LoadedAt = DateTimeOffset.Now;
+                this.SaveHistorySnapshot("antigravity", nativeAgy.History);
+                this.NotifyChanged();
+            }
+
+            if (providers.Any(entry => entry.Provider == "cursor"))
+            {
+                using var cts = new CancellationTokenSource(CostTimeout);
+                var nativeCursor = await this.cursorApi.FetchCostAsync(this.accounts.GetActiveAccount("cursor"), cts.Token);
+                this.Costs["cursor"] = nativeCursor;
+                this.NotifyChanged();
+            }
+
+            this.CostError = null;
+            this.LastCostRefresh = DateTimeOffset.Now;
+            this.SaveStateSnapshot();
+        }
+        catch (Exception error)
+        {
+            App.Log(error);
+            this.CostError = error.Message;
+        }
+        finally
+        {
+            this.IsRefreshingCost = false;
+            this.costGate.Release();
+            this.NotifyChanged();
+        }
+    }
+
+    /// Returns null on success, otherwise the error message.
+    public Task<string?> SetProviderEnabledAsync(ProviderCatalogEntry entry, bool enabled)
+    {
+        var error = this.configStore.SetProviderEnabled(entry.Provider, enabled);
+        if (error != null)
+        {
+            return Task.FromResult<string?>(error);
+        }
+        entry.Enabled = enabled;
+        if (!enabled)
+        {
+            this.Payloads.Remove(entry.Provider);
+            this.Errors.Remove(entry.Provider);
+            this.StaleProviders.Remove(entry.Provider);
+        }
+        this.NotifyChanged();
+        return Task.FromResult<string?>(null);
+    }
+
+    public Task<string?> SetApiKeyAsync(ProviderCatalogEntry entry, string apiKey)
+    {
+        var error = this.configStore.SetApiKey(entry.Provider, apiKey);
+        if (error != null)
+        {
+            return Task.FromResult<string?>(error);
+        }
+        entry.ApiKeyConfigured = !string.IsNullOrWhiteSpace(apiKey);
+        if (entry.ApiKeyConfigured)
+        {
+            entry.Enabled = true;
+        }
+        this.NotifyChanged();
+        return Task.FromResult<string?>(null);
+    }
+
+    /// `hex` null restores the shipped brand color. Returns null on success, otherwise the error message.
+    public Task<string?> SetAccentColorAsync(ProviderCatalogEntry entry, string? hex)
+    {
+        var error = this.configStore.SetAccentColor(entry.Provider, hex);
+        if (error != null)
+        {
+            return Task.FromResult<string?>(error);
+        }
+        entry.Color = hex ?? entry.DefaultColor ?? entry.Color;
+        entry.AccentColorOverridden = hex != null;
+        this.NotifyChanged();
+        return Task.FromResult<string?>(null);
+    }
+
+    public bool IsAntigravityLoginRunning { get; private set; }
+
+    /// Google loopback login for Antigravity; refreshes on success so the OAuth strategy takes over.
+    public async Task<AntigravityLogin.Result> AntigravityLoginAsync()
+    {
+        this.IsAntigravityLoginRunning = true;
+        this.NotifyChanged();
+        try
+        {
+            var result = await AntigravityLogin.RunAsync(TimeSpan.FromMinutes(2));
+            if (result.Success && result.Credentials != null)
+            {
+                this.accounts.UpsertAccount(new AccountStore.ProviderAccount
+                {
+                    Provider = "antigravity",
+                    Email = result.Email ?? result.Credentials.Email,
+                    AntigravityCreds = result.Credentials,
+                }, makeActive: true);
+                this.Payloads.Remove("antigravity");
+                this.NotifyChanged();
+                _ = this.RefreshSingleProviderAsync("antigravity");
+            }
+            return result;
+        }
+        finally
+        {
+            this.IsAntigravityLoginRunning = false;
+            this.NotifyChanged();
+        }
+    }
+
+    /// Providers whose CLI emits per-session history (`codex-history`, `antigravity-history`).
+    public static bool HasSessionHistory(string provider) => provider is "codex" or "antigravity";
+
+    private sealed class HistoryState
+    {
+        public CodexHistory? History;
+        public DateTimeOffset? LoadedAt;
+        public Task<LocalUsageSnapshot?>? Task;
+        public (CodexHistory History, string Scope, string? AccountKey, LocalUsageSnapshot Snapshot)? Scoped;
+    }
+
+    private readonly Dictionary<string, HistoryState> histories = new();
+
+    private HistoryState HistoryFor(string provider)
+    {
+        if (!this.histories.TryGetValue(provider, out var state))
+        {
+            this.histories[provider] = state = new HistoryState();
+        }
+        return state;
+    }
+
+    /// Per-session usage for the selected scope (`AppSettings.CodexUsageScope`, shared by every provider).
+    public LocalUsageSnapshot? LocalUsageFor(string provider)
+    {
+        if (!HasSessionHistory(provider) || this.HistoryFor(provider) is not { History: { } history } state)
+        {
+            return null;
+        }
+        var scope = this.settings.CodexUsageScope == CodexHistoryScope.All ? CodexHistoryScope.All : CodexHistoryScope.Current;
+        var active = this.accounts.GetActiveAccount(provider);
+        var activeKey = provider == "codex"
+            ? (active?.AccountId ?? history.CurrentAccountId)
+            : (active?.Email ?? history.CurrentAccountId);
+
+        if (state.Scoped is not { } cached
+            || !ReferenceEquals(cached.History, history)
+            || cached.Scope != scope
+            || !string.Equals(cached.AccountKey, activeKey, StringComparison.OrdinalIgnoreCase))
+        {
+            var effectiveHistory = string.Equals(history.CurrentAccountId, activeKey, StringComparison.OrdinalIgnoreCase)
+                ? history
+                : new CodexHistory { CurrentAccountId = activeKey, Sessions = history.Sessions };
+            cached = (history, scope, activeKey, CodexHistoryScope.Snapshot(effectiveHistory, scope));
+            state.Scoped = cached;
+        }
+        return cached.Snapshot;
+    }
+
+    public bool IsLoadingLocalUsage(string provider) =>
+        this.histories.TryGetValue(provider, out var state) && state.Task != null;
+
+    public void SetCodexUsageScope(string scope)
+    {
+        this.settings.CodexUsageScope = scope;
+        this.settings.Save();
+        this.NotifyChanged();
+    }
+
+    /// Session history, cached for five minutes like the cost scan.
+    public Task<LocalUsageSnapshot?> LoadLocalUsageAsync(string provider, bool force = false)
+    {
+        if (!HasSessionHistory(provider))
+        {
+            return Task.FromResult<LocalUsageSnapshot?>(null);
+        }
+        var state = this.HistoryFor(provider);
+        if (!force && state.History != null && state.LoadedAt is { } loaded && DateTimeOffset.Now - loaded < CostCacheLifetime)
+        {
+            return Task.FromResult(this.LocalUsageFor(provider));
+        }
+        return state.Task ??= this.FetchLocalUsageAsync(provider, state, force);
+    }
+
+    private async Task<LocalUsageSnapshot?> FetchLocalUsageAsync(string provider, HistoryState state, bool force)
+    {
+        try
+        {
+            if (provider == "codex")
+            {
+                var nativeCodex = await Task.Run(() => this.codexScanner.Scan());
+                this.Costs["codex"] = nativeCodex.Cost;
+                state.History = nativeCodex.History;
+                state.LoadedAt = DateTimeOffset.Now;
+                this.SaveHistorySnapshot(provider, state.History);
+                this.SaveStateSnapshot();
+                this.NotifyChanged();
+                return this.LocalUsageFor(provider);
+            }
+            if (provider == "antigravity")
+            {
+                var nativeAgy = await Task.Run(() => this.antigravityScanner.Scan());
+                this.Costs["antigravity"] = nativeAgy.Cost;
+                state.History = nativeAgy.History;
+                state.LoadedAt = DateTimeOffset.Now;
+                this.SaveHistorySnapshot(provider, state.History);
+                this.SaveStateSnapshot();
+                this.NotifyChanged();
+                return this.LocalUsageFor(provider);
+            }
+            return null;
+        }
+        catch (Exception error)
+        {
+            App.Log(error);
+        }
+        finally
+        {
+            state.Task = null;
+        }
+        return this.LocalUsageFor(provider);
+    }
+
+    public async Task<string?> SetCookieHeaderAsync(ProviderCatalogEntry entry, string cookieHeader)
+    {
+        var error = this.configStore.SetCookieHeader(entry.Provider, cookieHeader);
+        if (error != null)
+        {
+            return error;
+        }
+        entry.ManualCookieConfigured = !string.IsNullOrWhiteSpace(cookieHeader);
+        if (entry.ManualCookieConfigured)
+        {
+            entry.Enabled = true;
+        }
+        await this.LoadCatalogAsync();
+        return null;
+    }
+
+    private static string CacheDirectory => Path.Combine(AppSettings.Directory, "cache");
+
+    private static string StateSnapshotPath => Path.Combine(CacheDirectory, "state-snapshot.json");
+
+    private static string HistorySnapshotPath(string provider) => Path.Combine(CacheDirectory, $"history-{provider}.json");
+
+    private static readonly JsonSerializerOptions CacheJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private sealed class DiskStateSnapshot
+    {
+        public int Version { get; set; } = 1;
+        public List<ProviderCatalogEntry>? Catalog { get; set; }
+        public Dictionary<string, ProviderPayload>? Payloads { get; set; }
+        public Dictionary<string, CostPayload>? Costs { get; set; }
+        public DateTimeOffset? LastRefresh { get; set; }
+    }
+
+    /// Restores the last known usage, costs and history grids so restarts show historical data immediately
+    /// while today's incremental refresh runs in the background.
+    private void LoadDiskCache()
+    {
+        try
+        {
+            if (File.Exists(StateSnapshotPath))
+            {
+                var snapshot = JsonSerializer.Deserialize<DiskStateSnapshot>(File.ReadAllText(StateSnapshotPath), CacheJsonOptions);
+                if (snapshot is { Version: 1 })
+                {
+                    if (snapshot.Catalog is { Count: > 0 })
+                    {
+                        this.Catalog = snapshot.Catalog;
+                    }
+                    if (snapshot.Payloads != null)
+                    {
+                        foreach (var (k, v) in snapshot.Payloads)
+                        {
+                            this.Payloads[k] = v;
+                        }
+                    }
+                    if (snapshot.Costs != null)
+                    {
+                        foreach (var (k, v) in snapshot.Costs)
+                        {
+                            this.Costs[k] = v;
+                        }
+                    }
+                    this.LastRefresh = snapshot.LastRefresh;
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        {
+        }
+
+        foreach (var provider in new[] { "codex", "antigravity" })
+        {
+            try
+            {
+                var path = HistorySnapshotPath(provider);
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+                var history = JsonSerializer.Deserialize<CodexHistory>(File.ReadAllText(path), CacheJsonOptions);
+                if (history != null)
+                {
+                    var state = this.HistoryFor(provider);
+                    state.History = history;
+                }
+            }
+            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private void SaveStateSnapshot()
+    {
+        try
+        {
+            var snapshot = new DiskStateSnapshot
+            {
+                Version = 1,
+                Catalog = this.Catalog.ToList(),
+                Payloads = new Dictionary<string, ProviderPayload>(this.Payloads),
+                Costs = new Dictionary<string, CostPayload>(this.Costs),
+                LastRefresh = this.LastRefresh,
+            };
+            var json = JsonSerializer.Serialize(snapshot, CacheJsonOptions);
+            WriteAtomic(StateSnapshotPath, json);
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private void SaveHistorySnapshot(string provider, CodexHistory history)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(history, CacheJsonOptions);
+            WriteAtomic(HistorySnapshotPath(provider), json);
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void WriteAtomic(string path, string content)
+    {
+        Directory.CreateDirectory(CacheDirectory);
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, content);
+        File.Move(temp, path, overwrite: true);
+    }
+
+    private void NotifyChanged()
+    {
+        if (this.dispatcher.CheckAccess())
+        {
+            this.Changed?.Invoke();
+        }
+        else
+        {
+            this.dispatcher.BeginInvoke(() => this.Changed?.Invoke());
+        }
+    }
+}
