@@ -20,11 +20,13 @@ Pure C# (.NET 9 / WPF) · Real-time Acrylic Glass · Hourly Analytics · Multi-A
 ## Preview
 
 <p align="center">
-  <img src="docs/assets/screenshot-dark.png" alt="Quo Acrylic Glass Flyout & 24-Hour Usage Breakdown" width="760" />
+  <img src="docs/assets/screenshot-dark.png" alt="Quo Single-Day 24-Hour Usage Breakdown" width="49%" />
+  &nbsp;
+  <img src="docs/assets/screenshot-range.png" alt="Quo Drag-to-Select Multi-Day Range Analytics" width="49%" />
 </p>
 
 <p align="center">
-  <em>Real-time Acrylic glass flyout, weekly reset cycles, interactive daily heatmap, and borderless 24-hour usage bar chart</em>
+  <em>Left: Single-day 24-hour bar chart &amp; weekly reset cycles · Right: Drag-to-select multi-day range analytics</em>
 </p>
 
 ---
