@@ -20,13 +20,11 @@ Pure C# (.NET 9 / WPF) · Real-time Acrylic Glass · Hourly Analytics · Multi-A
 ## Preview
 
 <p align="center">
-  <img src="docs/assets/screenshot-dark.png" alt="Quo Dark Acrylic Mode & Hourly Usage Breakdown" width="58%" />
-  &nbsp;&nbsp;
-  <img src="docs/assets/screenshot-light.png" alt="Quo Light Theme" width="34%" />
+  <img src="docs/assets/screenshot-dark.png" alt="Quo Acrylic Glass Flyout & 24-Hour Usage Breakdown" width="760" />
 </p>
 
 <p align="center">
-  <em>Left: Dark Acrylic glass flyout + borderless 24-hour usage bar chart &amp; session breakdown · Right: Light theme</em>
+  <em>Real-time Acrylic glass flyout, weekly reset cycles, interactive daily heatmap, and borderless 24-hour usage bar chart</em>
 </p>
 
 ---
