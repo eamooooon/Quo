@@ -103,19 +103,26 @@ public static class Localization
 
     public static string L(string key)
     {
+        string raw;
         if (active.TryGetValue(key, out var value))
         {
-            return value;
+            raw = value;
         }
-        if (WindowsStrings.TryGet(LanguageCode, key, out var windowsValue))
+        else if (WindowsStrings.TryGet(LanguageCode, key, out var windowsValue))
         {
-            return windowsValue;
+            raw = windowsValue;
         }
-        if (english.TryGetValue(key, out var englishValue))
+        else if (english.TryGetValue(key, out var englishValue))
         {
-            return englishValue;
+            raw = englishValue;
         }
-        return key;
+        else
+        {
+            raw = key;
+        }
+        return raw.Contains("CodexBar", StringComparison.Ordinal)
+            ? raw.Replace("CodexBar", "Quo", StringComparison.Ordinal)
+            : raw;
     }
 
     public static string L(string key, params object?[] args) => Format(L(key), args);

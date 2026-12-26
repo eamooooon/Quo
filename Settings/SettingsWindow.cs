@@ -1145,12 +1145,14 @@ public sealed class SettingsWindow : Window
         var header = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 24, 0, 20) };
         try
         {
-            header.Children.Add(new Image
+            var img = new Image
             {
-                Source = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/Quo.ico")),
+                Source = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/Quo.png")),
                 Width = 96,
                 Height = 96,
-            });
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            header.Children.Add(img);
         }
         catch (IOException)
         {
@@ -1162,19 +1164,10 @@ public sealed class SettingsWindow : Window
         var version = MenuElements.Text(L("version_format", AppController.Version), Typography.Footnote, this.palette.Secondary);
         version.HorizontalAlignment = HorizontalAlignment.Center;
         header.Children.Add(version);
-        var tagline = MenuElements.Text(L("about_tagline"), Typography.Body, this.palette.Secondary, wrapping: TextWrapping.Wrap);
-        tagline.HorizontalAlignment = HorizontalAlignment.Center;
-        tagline.TextAlignment = TextAlignment.Center;
-        tagline.Margin = new Thickness(0, 8, 0, 0);
-        header.Children.Add(tagline);
         form.Add(header);
 
         var links = form.Section(L("section_links"));
-        links.Button(L("link_github"), "github.com/steipete/CodexBar", L("link_github"), () => AppController.OpenUrl("https://github.com/steipete/CodexBar"));
-        links.Button(L("link_website"), "steipete.me", L("link_website"), () => AppController.OpenUrl("https://steipete.me"));
-        var copyright = MenuElements.Text(L("copyright"), Typography.Footnote, this.palette.Tertiary);
-        copyright.HorizontalAlignment = HorizontalAlignment.Center;
-        form.Add(copyright);
+        links.Button(L("link_github"), "github.com/eamooooon/Quo", L("link_github"), () => AppController.OpenUrl("https://github.com/eamooooon/Quo"));
     }
 
     /// Port of `ProviderDetailView` (PreferencesProviderDetailView.swift): header with info rows, the inline usage

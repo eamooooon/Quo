@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <Resource Include="Assets\Quo.ico" />
+    <Resource Include="Assets\Quo.png" />
     <Content Include="$(RepoResources)\ProviderIcon-*.svg"
              Link="Resources\ProviderIcons\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />

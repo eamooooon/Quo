@@ -64,6 +64,9 @@ public sealed class NotifyIcon : IDisposable
         }
     }
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr ExtractIconW(IntPtr hInst, string lpszExeFileName, int nIconIndex);
+
     /// Shows a native Windows notification via the tray icon (routed to Windows 11 Notification Center).
     public void ShowBalloon(string title, string message, bool warning = true)
     {
@@ -71,11 +74,40 @@ public sealed class NotifyIcon : IDisposable
         {
             return;
         }
+        const int NIIF_USER = 0x00000004;
+        const int NIIF_LARGE_ICON = 0x00000020;
+
         var data = this.Data(NativeMethods.NIF_INFO);
         data.szInfoTitle = title.Length > 63 ? title[..63] : title;
         data.szInfo = message.Length > 255 ? message[..255] : message;
-        data.dwInfoFlags = (warning ? NativeMethods.NIIF_WARNING : NativeMethods.NIIF_INFO) | NativeMethods.NIIF_RESPECT_QUIET_TIME;
-        NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_MODIFY, ref data);
+
+        IntPtr appIcon = IntPtr.Zero;
+        var exe = Environment.ProcessPath;
+        if (!string.IsNullOrEmpty(exe))
+        {
+            appIcon = ExtractIconW(IntPtr.Zero, exe, 0);
+        }
+        if (appIcon != IntPtr.Zero && appIcon != new IntPtr(1))
+        {
+            data.hBalloonIcon = appIcon;
+            data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NativeMethods.NIIF_RESPECT_QUIET_TIME;
+        }
+        else
+        {
+            data.dwInfoFlags = (warning ? NativeMethods.NIIF_WARNING : NativeMethods.NIIF_INFO) | NativeMethods.NIIF_RESPECT_QUIET_TIME;
+        }
+
+        try
+        {
+            NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_MODIFY, ref data);
+        }
+        finally
+        {
+            if (appIcon != IntPtr.Zero && appIcon != new IntPtr(1))
+            {
+                NativeMethods.DestroyIcon(appIcon);
+            }
+        }
     }
 
     /// Screen rectangle of the icon in physical pixels, when the shell exposes it.
