@@ -255,6 +255,7 @@ public sealed class CodexHistorySession
 public sealed class CodexHistoryDay
 {
     public string Day { get; set; } = "";
+    public string? AccountId { get; set; }
     public long Tokens { get; set; }
     public double? CostUSD { get; set; }
     public long? CachedInputTokens { get; set; }

@@ -26,24 +26,34 @@ public static class CodexHistoryScope
             }
             return current;
         }
-        bool Included(CodexHistorySession session)
+        bool DayIncluded(CodexHistorySession root, CodexHistoryDay day)
         {
             if (scope == All)
             {
                 return true;
             }
-            var root = Root(session);
             var firstParty = root.Provider is null or "openai" or "antigravity";
-            return firstParty && (root.AccountId == null
-                || string.Equals(root.AccountId, history.CurrentAccountId, System.StringComparison.OrdinalIgnoreCase));
+            if (!firstParty)
+            {
+                return false;
+            }
+            var account = !string.IsNullOrWhiteSpace(day.AccountId) ? day.AccountId : root.AccountId;
+            return string.IsNullOrWhiteSpace(account)
+                || string.Equals(account, history.CurrentAccountId, System.StringComparison.OrdinalIgnoreCase);
         }
 
         var sessions = new List<LocalUsageSession>();
         var daily = new Dictionary<string, LocalUsageDay>();
         var dailyHours = new Dictionary<string, Dictionary<int, (long Tokens, double Cost, bool HasCost)>>();
-        foreach (var session in history.Sessions.Where(Included))
+        foreach (var session in history.Sessions)
         {
-            var days = session.Days.Select(day => new LocalUsageDay
+            var root = Root(session);
+            var matchedDays = session.Days.Where(day => DayIncluded(root, day)).ToList();
+            if (matchedDays.Count == 0)
+            {
+                continue;
+            }
+            var days = matchedDays.Select(day => new LocalUsageDay
             {
                 Day = day.Day,
                 TotalTokens = day.Tokens,

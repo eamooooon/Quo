@@ -17,7 +17,7 @@ namespace CodexBar.Windows.Native;
 /// caching each unchanged `.db` by `(size, mtime)` for sub-20ms warm refreshes.
 public sealed class AntigravityLocalScanner
 {
-    private const int IndexVersion = 2;
+    private const int IndexVersion = 3;
 
     private static readonly Dictionary<string, string> EnumModelIds = new(StringComparer.Ordinal)
     {
@@ -404,6 +404,18 @@ public sealed class AntigravityLocalScanner
                         var input = arr[9].ValueKind == JsonValueKind.Number && arr[9].TryGetInt64(out var i) ? i : 0;
                         var cached = arr[10].ValueKind == JsonValueKind.Number && arr[10].TryGetInt64(out var c) ? c : 0;
                         var output = arr[11].ValueKind == JsonValueKind.Number && arr[11].TryGetInt64(out var o) ? o : 0;
+                        var stepAccount = arr.GetArrayLength() > 19 && arr[19].ValueKind == JsonValueKind.String
+                            ? NullIfEmpty(arr[19].GetString())
+                            : null;
+                        if (stepAccount != null)
+                        {
+                            var stepDayKey = DateTimeOffset.FromUnixTimeMilliseconds(tsMs).ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                            if (!ledger.DayAccounts.TryGetValue(id, out var dayAccs))
+                            {
+                                ledger.DayAccounts[id] = dayAccs = new Dictionary<string, string>(StringComparer.Ordinal);
+                            }
+                            dayAccs[stepDayKey] = stepAccount;
+                        }
                         if (input + cached + output > 0)
                         {
                             rows.Add((id, tsMs, wire, modelId, input, cached, output));
@@ -692,9 +704,16 @@ public sealed class AntigravityLocalScanner
                             .ToList();
                     }
 
+                    string? dayAccount = null;
+                    if (ledger.DayAccounts.TryGetValue(id, out var dayAccMap) && dayAccMap.TryGetValue(dayKey, out var accForDay))
+                    {
+                        dayAccount = accForDay;
+                    }
+
                     days.Add(new CodexHistoryDay
                     {
                         Day = dayKey,
+                        AccountId = dayAccount,
                         Tokens = dayTokens,
                         CachedInputTokens = dayCached,
                         CostUSD = dayHasCost ? dayCost : null,
@@ -1106,6 +1125,7 @@ public sealed class AntigravityLocalScanner
     {
         public Dictionary<string, LedgerConversation> Conversations { get; set; } = new(StringComparer.Ordinal);
         public Dictionary<string, Dictionary<string, Dictionary<string, AgyBucket>>> Days { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, Dictionary<string, string>> DayAccounts { get; set; } = new(StringComparer.Ordinal);
     }
 
     private sealed class LedgerConversation
