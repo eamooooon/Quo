@@ -38,9 +38,16 @@ public enum TrayIconMode
 
 public sealed class ProviderQuotaWarningOverride
 {
-    /// "global" (inherit), "custom" (use Thresholds), or "off" (disabled for this provider).
+    /// "global" (inherit), "custom" (use provider-specific thresholds/amounts), or "off" (disabled for this provider).
     public string Mode { get; set; } = "global";
+    /// 5-hour / session remaining-percent thresholds (empty = off).
     public List<int> Thresholds { get; set; } = new() { 50, 20 };
+    /// Weekly remaining-percent thresholds (null = inherit Thresholds for backward compatibility, empty = off).
+    public List<int>? WeeklyThresholds { get; set; }
+    /// Balance-based providers (DeepSeek / dsh): alert when remaining balance drops at or below this amount.
+    public double? LowBalanceThreshold { get; set; }
+    /// Balance-based providers (DeepSeek / dsh): alert when today's spend reaches or exceeds this amount.
+    public double? DailySpendThreshold { get; set; }
 }
 
 /// Desktop preferences. Keys and defaults mirror the Mac `SettingsStore` (Sources/CodexBar/SettingsStore.swift);
@@ -78,16 +85,37 @@ public sealed class AppSettings
         this.TrayIconMode ?? (this.MenuBarShowsHighestUsage ? Windows.TrayIconMode.HighestUsage : Windows.TrayIconMode.SelectedProvider);
     public bool TokenCostUsageEnabled { get; set; } = true;
     public bool QuotaWarningNotificationsEnabled { get; set; }
-    /// Remaining-percent thresholds (CodexBarCore `QuotaWarningThresholds.defaults`).
+    /// 5-hour / session remaining-percent thresholds (empty = off).
     public List<int> QuotaWarningThresholds { get; set; } = new() { 50, 20 };
+    /// Weekly remaining-percent thresholds (null = mirror QuotaWarningThresholds for backward compatibility, empty = off).
+    public List<int>? WeeklyQuotaWarningThresholds { get; set; }
     public Dictionary<string, ProviderQuotaWarningOverride> ProviderQuotaWarnings { get; set; } = new();
 
-    public ProviderQuotaWarningOverride GetProviderQuotaWarning(string provider) =>
-        this.ProviderQuotaWarnings.TryGetValue(provider, out var value)
-            ? value
-            : new ProviderQuotaWarningOverride { Mode = "global", Thresholds = new List<int>(this.QuotaWarningThresholds) };
+    public List<int> EffectiveGlobalWeeklyThresholds() =>
+        this.WeeklyQuotaWarningThresholds ?? new List<int>(this.QuotaWarningThresholds);
 
-    public void SetProviderQuotaWarning(string provider, string mode, List<int>? thresholds = null)
+    public ProviderQuotaWarningOverride GetProviderQuotaWarning(string provider)
+    {
+        if (this.ProviderQuotaWarnings.TryGetValue(provider, out var value))
+        {
+            return value;
+        }
+        return new ProviderQuotaWarningOverride
+        {
+            Mode = "global",
+            Thresholds = new List<int>(this.QuotaWarningThresholds),
+            WeeklyThresholds = new List<int>(this.EffectiveGlobalWeeklyThresholds()),
+        };
+    }
+
+    public void SetProviderQuotaWarning(
+        string provider,
+        string mode,
+        List<int>? thresholds = null,
+        List<int>? weeklyThresholds = null,
+        double? lowBalanceThreshold = null,
+        double? dailySpendThreshold = null,
+        bool updateAmounts = false)
     {
         if (mode == "global")
         {
@@ -98,11 +126,14 @@ public sealed class AppSettings
         this.ProviderQuotaWarnings[provider] = new ProviderQuotaWarningOverride
         {
             Mode = mode,
-            Thresholds = thresholds ?? new List<int>(current.Thresholds.Count > 0 ? current.Thresholds : this.QuotaWarningThresholds),
+            Thresholds = thresholds ?? new List<int>(current.Thresholds),
+            WeeklyThresholds = weeklyThresholds ?? (current.WeeklyThresholds != null ? new List<int>(current.WeeklyThresholds) : new List<int>(this.EffectiveGlobalWeeklyThresholds())),
+            LowBalanceThreshold = updateAmounts ? lowBalanceThreshold : current.LowBalanceThreshold,
+            DailySpendThreshold = updateAmounts ? dailySpendThreshold : current.DailySpendThreshold,
         };
     }
 
-    public List<int> EffectiveQuotaWarningThresholds(string provider)
+    public List<int> EffectiveQuotaWarningThresholds(string provider, bool isWeekly = false)
     {
         if (!this.QuotaWarningNotificationsEnabled)
         {
@@ -116,10 +147,12 @@ public sealed class AppSettings
             }
             if (ov.Mode == "custom")
             {
-                return ov.Thresholds.Where(t => t > 0 && t < 100).Distinct().OrderBy(t => t).ToList();
+                var src = isWeekly ? (ov.WeeklyThresholds ?? ov.Thresholds) : ov.Thresholds;
+                return src.Where(t => t > 0 && t < 100).Distinct().OrderBy(t => t).ToList();
             }
         }
-        return this.QuotaWarningThresholds.Where(t => t > 0 && t < 100).Distinct().OrderBy(t => t).ToList();
+        var globalSrc = isWeekly ? this.EffectiveGlobalWeeklyThresholds() : this.QuotaWarningThresholds;
+        return globalSrc.Where(t => t > 0 && t < 100).Distinct().OrderBy(t => t).ToList();
     }
     public string? SelectedMenuProvider { get; set; }
     public bool MergedMenuLastSelectedWasOverview { get; set; }

@@ -67,6 +67,27 @@ public sealed class NotifyIcon : IDisposable
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr ExtractIconW(IntPtr hInst, string lpszExeFileName, int nIconIndex);
 
+    private static IntPtr cachedBalloonIcon;
+    private static bool balloonIconLoaded;
+
+    private static IntPtr GetBalloonIcon()
+    {
+        if (!balloonIconLoaded)
+        {
+            balloonIconLoaded = true;
+            var exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe))
+            {
+                var h = ExtractIconW(IntPtr.Zero, exe, 0);
+                if (h != IntPtr.Zero && h != new IntPtr(1))
+                {
+                    cachedBalloonIcon = h;
+                }
+            }
+        }
+        return cachedBalloonIcon;
+    }
+
     /// Shows a native Windows notification via the tray icon (routed to Windows 11 Notification Center).
     public void ShowBalloon(string title, string message, bool warning = true)
     {
@@ -81,33 +102,21 @@ public sealed class NotifyIcon : IDisposable
         data.szInfoTitle = title.Length > 63 ? title[..63] : title;
         data.szInfo = message.Length > 255 ? message[..255] : message;
 
-        IntPtr appIcon = IntPtr.Zero;
-        var exe = Environment.ProcessPath;
-        if (!string.IsNullOrEmpty(exe))
-        {
-            appIcon = ExtractIconW(IntPtr.Zero, exe, 0);
-        }
-        if (appIcon != IntPtr.Zero && appIcon != new IntPtr(1))
+        var appIcon = GetBalloonIcon();
+        if (appIcon != IntPtr.Zero)
         {
             data.hBalloonIcon = appIcon;
-            data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NativeMethods.NIIF_RESPECT_QUIET_TIME;
-        }
-        else
-        {
-            data.dwInfoFlags = (warning ? NativeMethods.NIIF_WARNING : NativeMethods.NIIF_INFO) | NativeMethods.NIIF_RESPECT_QUIET_TIME;
-        }
-
-        try
-        {
-            NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_MODIFY, ref data);
-        }
-        finally
-        {
-            if (appIcon != IntPtr.Zero && appIcon != new IntPtr(1))
+            data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+            if (NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_MODIFY, ref data))
             {
-                NativeMethods.DestroyIcon(appIcon);
+                return;
             }
         }
+
+        // Fallback to standard system info/warning icon if custom balloon icon is rejected by the shell.
+        data.hBalloonIcon = IntPtr.Zero;
+        data.dwInfoFlags = warning ? NativeMethods.NIIF_WARNING : NativeMethods.NIIF_INFO;
+        NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_MODIFY, ref data);
     }
 
     /// Screen rectangle of the icon in physical pixels, when the shell exposes it.

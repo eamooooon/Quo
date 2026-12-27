@@ -988,8 +988,9 @@ public sealed class SettingsWindow : Window
         return panel;
     }
 
-    private static readonly (string Key, string Label)[] ThresholdPresets =
+    private static (string Key, string Label)[] ThresholdPresets() => new[]
     {
+        ("", L("windows_alert_none")),
         ("50,20", "50%, 20%"),
         ("50,25,10", "50%, 25%, 10%"),
         ("25,10", "25%, 10%"),
@@ -997,8 +998,16 @@ public sealed class SettingsWindow : Window
         ("10", "10%"),
     };
 
-    private static string ThresholdSummary(IEnumerable<int> thresholds) =>
-        string.Join(", ", thresholds.Select(t => $"{t}%"));
+    private static List<int> ParseThresholds(string key) =>
+        string.IsNullOrWhiteSpace(key)
+            ? new List<int>()
+            : key.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToList();
+
+    private static string ThresholdSummary(IEnumerable<int> thresholds)
+    {
+        var list = thresholds.ToList();
+        return list.Count == 0 ? L("windows_alert_none") : string.Join(", ", list.Select(t => $"{t}%"));
+    }
 
     private void Notifications(FormBuilder form)
     {
@@ -1010,9 +1019,16 @@ public sealed class SettingsWindow : Window
             this.Save();
             this.ShowPane();
         });
-        alerts.Picker(L("quota_warnings_title"), null, ThresholdPresets, string.Join(",", this.S.QuotaWarningThresholds), value =>
+        var presets = ThresholdPresets();
+        alerts.Picker(L("windows_alert_5h_title"), null, presets, string.Join(",", this.S.QuotaWarningThresholds), value =>
         {
-            this.S.QuotaWarningThresholds = value.Split(',').Select(int.Parse).ToList();
+            this.S.QuotaWarningThresholds = ParseThresholds(value);
+            this.Save();
+            this.ShowPane();
+        }, enabled: this.S.QuotaWarningNotificationsEnabled);
+        alerts.Picker(L("windows_alert_weekly_title"), null, presets, string.Join(",", this.S.EffectiveGlobalWeeklyThresholds()), value =>
+        {
+            this.S.WeeklyQuotaWarningThresholds = ParseThresholds(value);
             this.Save();
             this.ShowPane();
         }, enabled: this.S.QuotaWarningNotificationsEnabled);
@@ -1037,73 +1053,184 @@ public sealed class SettingsWindow : Window
     private void AddProviderAlertRow(Section section, ProviderCatalogEntry entry, string rowTitle)
     {
         var ov = this.S.GetProviderQuotaWarning(entry.Provider);
-        var controls = new StackPanel { Orientation = Orientation.Horizontal };
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-        var modeCombo = new ComboBox
+        if (entry.BalanceOnly)
         {
-            MinWidth = 104,
+            var enabledSwitch = ov.Mode != "off";
+            var modeCombo = new ComboBox
+            {
+                MinWidth = 84,
+                FontFamily = Typography.Family,
+                FontSize = Typography.Body,
+                IsEnabled = this.S.QuotaWarningNotificationsEnabled,
+            };
+            var modes = new[]
+            {
+                ("custom", L("windows_alert_mode_custom")),
+                ("off", L("windows_alert_mode_off")),
+            };
+            foreach (var (_, label) in modes) modeCombo.Items.Add(label);
+            modeCombo.SelectedIndex = ov.Mode == "off" ? 1 : 0;
+            modeCombo.SelectionChanged += (_, _) =>
+            {
+                if (modeCombo.SelectedIndex < 0) return;
+                this.S.SetProviderQuotaWarning(entry.Provider, modes[modeCombo.SelectedIndex].Item1);
+                this.Save();
+                this.ShowPane();
+            };
+            controls.Children.Add(modeCombo);
+
+            if (enabledSwitch)
+            {
+                var balLabel = MenuElements.Text(L("windows_alert_low_balance"), Typography.Footnote, this.palette.Secondary);
+                balLabel.VerticalAlignment = VerticalAlignment.Center;
+                balLabel.Margin = new Thickness(8, 0, 4, 0);
+                var balBox = new TextBox
+                {
+                    Width = 54,
+                    Text = ov.LowBalanceThreshold is > 0 ? ov.LowBalanceThreshold.Value.ToString("0.##") : "",
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    IsEnabled = this.S.QuotaWarningNotificationsEnabled,
+                };
+                var spendLabel = MenuElements.Text(L("windows_alert_daily_spend"), Typography.Footnote, this.palette.Secondary);
+                spendLabel.VerticalAlignment = VerticalAlignment.Center;
+                spendLabel.Margin = new Thickness(8, 0, 4, 0);
+                var spendBox = new TextBox
+                {
+                    Width = 54,
+                    Text = ov.DailySpendThreshold is > 0 ? ov.DailySpendThreshold.Value.ToString("0.##") : "",
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    IsEnabled = this.S.QuotaWarningNotificationsEnabled,
+                };
+                var saveBtn = new Button
+                {
+                    Content = L("windows_api_key_save"),
+                    Padding = new Thickness(8, 3, 8, 3),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    IsEnabled = this.S.QuotaWarningNotificationsEnabled,
+                };
+                saveBtn.Click += (_, _) =>
+                {
+                    double? lowBal = double.TryParse(balBox.Text.Trim(), out var b) && b > 0 ? b : null;
+                    double? maxSpend = double.TryParse(spendBox.Text.Trim(), out var s) && s > 0 ? s : null;
+                    this.S.SetProviderQuotaWarning(entry.Provider, "custom", lowBalanceThreshold: lowBal, dailySpendThreshold: maxSpend, updateAmounts: true);
+                    this.Save();
+                    this.ShowPane();
+                };
+                controls.Children.Add(balLabel);
+                controls.Children.Add(balBox);
+                controls.Children.Add(spendLabel);
+                controls.Children.Add(spendBox);
+                controls.Children.Add(saveBtn);
+            }
+
+            string balSub;
+            if (ov.Mode == "off")
+            {
+                balSub = L("windows_alert_mode_off");
+            }
+            else
+            {
+                var parts = new List<string>();
+                if (ov.LowBalanceThreshold is > 0) parts.Add($"{L("windows_alert_low_balance")} ¥{ov.LowBalanceThreshold.Value:0.##}");
+                if (ov.DailySpendThreshold is > 0) parts.Add($"{L("windows_alert_daily_spend")} ¥{ov.DailySpendThreshold.Value:0.##}");
+                balSub = parts.Count > 0 ? string.Join(" · ", parts) : L("windows_alert_amount_unset");
+            }
+            section.Row(rowTitle, balSub, controls, enabled: this.S.QuotaWarningNotificationsEnabled);
+            return;
+        }
+
+        var quotaModeCombo = new ComboBox
+        {
+            MinWidth = 96,
             FontFamily = Typography.Family,
             FontSize = Typography.Body,
             IsEnabled = this.S.QuotaWarningNotificationsEnabled,
         };
-        var modes = new[]
+        var quotaModes = new[]
         {
             ("global", L("windows_alert_mode_global")),
             ("custom", L("windows_alert_mode_custom")),
             ("off", L("windows_alert_mode_off")),
         };
-        foreach (var (_, label) in modes)
+        foreach (var (_, label) in quotaModes)
         {
-            modeCombo.Items.Add(label);
+            quotaModeCombo.Items.Add(label);
         }
-        modeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(modes, item => item.Item1 == ov.Mode));
-        modeCombo.SelectionChanged += (_, _) =>
+        quotaModeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(quotaModes, item => item.Item1 == ov.Mode));
+        quotaModeCombo.SelectionChanged += (_, _) =>
         {
-            if (modeCombo.SelectedIndex < 0)
+            if (quotaModeCombo.SelectedIndex < 0)
             {
                 return;
             }
-            this.S.SetProviderQuotaWarning(entry.Provider, modes[modeCombo.SelectedIndex].Item1);
+            this.S.SetProviderQuotaWarning(entry.Provider, quotaModes[quotaModeCombo.SelectedIndex].Item1);
             this.Save();
             this.ShowPane();
         };
-        controls.Children.Add(modeCombo);
+        controls.Children.Add(quotaModeCombo);
 
+        var presets = ThresholdPresets();
         if (ov.Mode == "custom")
         {
-            var thresholdCombo = new ComboBox
+            var lbl5h = MenuElements.Text(L("windows_alert_5h_short"), Typography.Footnote, this.palette.Secondary);
+            lbl5h.VerticalAlignment = VerticalAlignment.Center;
+            lbl5h.Margin = new Thickness(8, 0, 4, 0);
+            var combo5h = new ComboBox
             {
-                MinWidth = 120,
-                Margin = new Thickness(8, 0, 0, 0),
+                MinWidth = 96,
                 FontFamily = Typography.Family,
                 FontSize = Typography.Body,
                 IsEnabled = this.S.QuotaWarningNotificationsEnabled,
             };
-            foreach (var (_, label) in ThresholdPresets)
+            foreach (var (_, label) in presets) combo5h.Items.Add(label);
+            var key5h = string.Join(",", ov.Thresholds);
+            combo5h.SelectedIndex = Math.Max(0, Array.FindIndex(presets, item => item.Key == key5h));
+            combo5h.SelectionChanged += (_, _) =>
             {
-                thresholdCombo.Items.Add(label);
-            }
-            var currentKey = string.Join(",", ov.Thresholds);
-            thresholdCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ThresholdPresets, item => item.Key == currentKey));
-            thresholdCombo.SelectionChanged += (_, _) =>
-            {
-                if (thresholdCombo.SelectedIndex < 0)
-                {
-                    return;
-                }
-                var parsed = ThresholdPresets[thresholdCombo.SelectedIndex].Key.Split(',').Select(int.Parse).ToList();
-                this.S.SetProviderQuotaWarning(entry.Provider, "custom", parsed);
+                if (combo5h.SelectedIndex < 0) return;
+                this.S.SetProviderQuotaWarning(entry.Provider, "custom", thresholds: ParseThresholds(presets[combo5h.SelectedIndex].Key));
                 this.Save();
                 this.ShowPane();
             };
-            controls.Children.Add(thresholdCombo);
+
+            var lblWk = MenuElements.Text(L("windows_alert_weekly_short"), Typography.Footnote, this.palette.Secondary);
+            lblWk.VerticalAlignment = VerticalAlignment.Center;
+            lblWk.Margin = new Thickness(8, 0, 4, 0);
+            var comboWk = new ComboBox
+            {
+                MinWidth = 96,
+                FontFamily = Typography.Family,
+                FontSize = Typography.Body,
+                IsEnabled = this.S.QuotaWarningNotificationsEnabled,
+            };
+            foreach (var (_, label) in presets) comboWk.Items.Add(label);
+            var wkList = ov.WeeklyThresholds ?? ov.Thresholds;
+            var keyWk = string.Join(",", wkList);
+            comboWk.SelectedIndex = Math.Max(0, Array.FindIndex(presets, item => item.Key == keyWk));
+            comboWk.SelectionChanged += (_, _) =>
+            {
+                if (comboWk.SelectedIndex < 0) return;
+                this.S.SetProviderQuotaWarning(entry.Provider, "custom", weeklyThresholds: ParseThresholds(presets[comboWk.SelectedIndex].Key));
+                this.Save();
+                this.ShowPane();
+            };
+
+            controls.Children.Add(lbl5h);
+            controls.Children.Add(combo5h);
+            controls.Children.Add(lblWk);
+            controls.Children.Add(comboWk);
         }
 
+        var global5h = ThresholdSummary(this.S.QuotaWarningThresholds);
+        var globalWk = ThresholdSummary(this.S.EffectiveGlobalWeeklyThresholds());
+        var customWk = ThresholdSummary(ov.WeeklyThresholds ?? ov.Thresholds);
         var subtitle = ov.Mode switch
         {
             "off" => L("windows_alert_mode_off"),
-            "custom" => ThresholdSummary(ov.Thresholds),
-            _ => $"{L("windows_alert_mode_global")} ({ThresholdSummary(this.S.QuotaWarningThresholds)})",
+            "custom" => $"{L("windows_alert_5h_short")}: {ThresholdSummary(ov.Thresholds)} · {L("windows_alert_weekly_short")}: {customWk}",
+            _ => $"{L("windows_alert_mode_global")} ({L("windows_alert_5h_short")}: {global5h} · {L("windows_alert_weekly_short")}: {globalWk})",
         };
         section.Row(rowTitle, subtitle, controls, enabled: this.S.QuotaWarningNotificationsEnabled);
     }

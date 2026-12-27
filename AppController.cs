@@ -154,6 +154,8 @@ public sealed class AppController : IDisposable
         icon?.ShowBalloon("Quo", L("windows_test_notification_body"), warning: false);
     }
 
+    private readonly Dictionary<string, string> alertedAmountKeys = new();
+
     private void CheckQuotaWarnings()
     {
         if (!this.Settings.QuotaWarningNotificationsEnabled)
@@ -162,22 +164,146 @@ public sealed class AppController : IDisposable
         }
         foreach (var entry in this.Store.EnabledProviders())
         {
-            var thresholds = this.Settings.EffectiveQuotaWarningThresholds(entry.Provider);
-            if (thresholds.Count == 0)
-            {
-                this.alertedThresholds.Remove($"{entry.Provider}:primary");
-                this.alertedThresholds.Remove($"{entry.Provider}:secondary");
-                continue;
-            }
             var payload = this.Store.Payload(entry.Provider);
             var usage = payload?.Usage;
             if (usage == null || this.Store.IsStale(entry.Provider))
             {
                 continue;
             }
-            this.CheckWindowQuota(entry, "primary", payload?.RateWindowLabels?.Primary ?? entry.SessionLabel, usage.Primary, thresholds);
-            this.CheckWindowQuota(entry, "secondary", payload?.RateWindowLabels?.Secondary ?? entry.WeeklyLabel, usage.Secondary, thresholds);
+
+            if (entry.BalanceOnly)
+            {
+                this.CheckBalanceAndSpendWarnings(entry, usage);
+                continue;
+            }
+
+            var sessionThresholds = this.Settings.EffectiveQuotaWarningThresholds(entry.Provider, isWeekly: false);
+            var weeklyThresholds = this.Settings.EffectiveQuotaWarningThresholds(entry.Provider, isWeekly: true);
+
+            if (entry.Provider == "antigravity" && usage.ExtraRateWindows is { Count: > 0 } extras)
+            {
+                var hideClaude = !this.Settings.ShowAntigravityClaudeQuota;
+                foreach (var extra in extras)
+                {
+                    if (extra.Window == null || !extra.UsageKnown)
+                    {
+                        continue;
+                    }
+                    if (hideClaude && (extra.Id.Contains("claude", StringComparison.OrdinalIgnoreCase)
+                        || extra.Id.Contains("3p", StringComparison.OrdinalIgnoreCase)
+                        || extra.Title.Contains("claude", StringComparison.OrdinalIgnoreCase)
+                        || extra.Title.Contains("gpt", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+                    var isWeekly = extra.Window.WindowMinutes is >= 7200
+                        || extra.Title.Contains("weekly", StringComparison.OrdinalIgnoreCase);
+                    var th = isWeekly ? weeklyThresholds : sessionThresholds;
+                    if (th.Count == 0)
+                    {
+                        this.alertedThresholds.Remove($"{entry.Provider}:{extra.Id}");
+                        continue;
+                    }
+                    this.CheckWindowQuota(entry, extra.Id, extra.Title, extra.Window, th);
+                }
+                continue;
+            }
+
+            if (sessionThresholds.Count == 0)
+            {
+                this.alertedThresholds.Remove($"{entry.Provider}:primary");
+            }
+            else
+            {
+                this.CheckWindowQuota(entry, "primary", payload?.RateWindowLabels?.Primary ?? entry.SessionLabel, usage.Primary, sessionThresholds);
+            }
+
+            if (weeklyThresholds.Count == 0)
+            {
+                this.alertedThresholds.Remove($"{entry.Provider}:secondary");
+            }
+            else
+            {
+                this.CheckWindowQuota(entry, "secondary", payload?.RateWindowLabels?.Secondary ?? entry.WeeklyLabel, usage.Secondary, weeklyThresholds);
+            }
         }
+    }
+
+    private void CheckBalanceAndSpendWarnings(ProviderCatalogEntry entry, UsageSnapshot usage)
+    {
+        var ov = this.Settings.GetProviderQuotaWarning(entry.Provider);
+        if (ov.Mode == "off")
+        {
+            this.alertedAmountKeys.Remove($"{entry.Provider}:balance");
+            this.alertedAmountKeys.Remove($"{entry.Provider}:spend");
+            return;
+        }
+
+        var cost = this.Store.Cost(entry.Provider);
+        var currency = cost?.CurrencyCode ?? "CNY";
+
+        // 1. Low balance alert
+        if (ov.LowBalanceThreshold is { } minBal && minBal > 0
+            && TryExtractBalanceAmount(usage.Primary?.ResetDescription, out var currentBal))
+        {
+            var balKey = $"{entry.Provider}:balance";
+            var token = $"{minBal:F2}";
+            if (currentBal <= minBal)
+            {
+                if (!this.alertedAmountKeys.TryGetValue(balKey, out var prev) || prev != token)
+                {
+                    this.alertedAmountKeys[balKey] = token;
+                    var icon = this.icons.TryGetValue(entry.Provider, out var specific)
+                        ? specific
+                        : this.icons.Values.FirstOrDefault();
+                    icon?.ShowBalloon(
+                        L("windows_balance_alert_title", entry.DisplayName),
+                        L("windows_balance_alert_body", UsageFormatter.CurrencyString(currentBal, currency), UsageFormatter.CurrencyString(minBal, currency)),
+                        warning: true);
+                }
+            }
+            else
+            {
+                this.alertedAmountKeys.Remove(balKey);
+            }
+        }
+
+        // 2. Daily spend alert
+        if (ov.DailySpendThreshold is { } maxSpend && maxSpend > 0
+            && cost?.SessionCostUSD is { } todaySpend)
+        {
+            var spendKey = $"{entry.Provider}:spend";
+            var todayToken = $"{DateTime.Now:yyyy-MM-dd}:{maxSpend:F2}";
+            if (todaySpend >= maxSpend)
+            {
+                if (!this.alertedAmountKeys.TryGetValue(spendKey, out var prev) || prev != todayToken)
+                {
+                    this.alertedAmountKeys[spendKey] = todayToken;
+                    var icon = this.icons.TryGetValue(entry.Provider, out var specific)
+                        ? specific
+                        : this.icons.Values.FirstOrDefault();
+                    icon?.ShowBalloon(
+                        L("windows_spend_alert_title", entry.DisplayName),
+                        L("windows_spend_alert_body", UsageFormatter.CurrencyString(todaySpend, currency), UsageFormatter.CurrencyString(maxSpend, currency)),
+                        warning: true);
+                }
+            }
+            else
+            {
+                this.alertedAmountKeys.Remove(spendKey);
+            }
+        }
+    }
+
+    private static bool TryExtractBalanceAmount(string? text, out double amount)
+    {
+        amount = 0;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+        var m = System.Text.RegularExpressions.Regex.Match(text, @"[¥$]\s*([0-9]+(?:\.[0-9]+)?)");
+        return m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out amount);
     }
 
     private void CheckWindowQuota(ProviderCatalogEntry entry, string slot, string label, RateWindow? window, List<int> sortedThresholds)

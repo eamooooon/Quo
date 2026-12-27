@@ -101,8 +101,11 @@ public static class CardModelBuilder
         var settings = input.Settings;
         var showUsed = settings.UsageBarsShowUsed;
         var resetStyle = settings.ResetTimesShowAbsolute ? ResetTimeDisplayStyle.Absolute : ResetTimeDisplayStyle.Countdown;
-        var thresholds = settings.QuotaWarningMarkersVisible
-            ? settings.EffectiveQuotaWarningThresholds(input.Entry.Provider)
+        var sessionThresholds = settings.QuotaWarningMarkersVisible
+            ? settings.EffectiveQuotaWarningThresholds(input.Entry.Provider, isWeekly: false)
+            : new List<int>();
+        var weeklyThresholds = settings.QuotaWarningMarkersVisible
+            ? settings.EffectiveQuotaWarningThresholds(input.Entry.Provider, isWeekly: true)
             : new List<int>();
 
         var metrics = new List<MetricModel>();
@@ -124,6 +127,13 @@ public static class CardModelBuilder
                     metrics.Add(new MetricModel { Id = id, Title = title, StatusText = text });
                     return;
                 }
+                var isWeekly = id == "secondary"
+                    || (window.WindowMinutes is >= 7200)
+                    || id.Contains("weekly", StringComparison.OrdinalIgnoreCase)
+                    || title.Contains("weekly", StringComparison.OrdinalIgnoreCase)
+                    || title.Contains("每周", StringComparison.OrdinalIgnoreCase)
+                    || title.Contains("每週", StringComparison.OrdinalIgnoreCase);
+                var thresholds = isWeekly ? weeklyThresholds : sessionThresholds;
                 metrics.Add(BuildMetric(id, title, window, pace, showUsed, resetStyle, settings.PaceVisible, thresholds, input.Now));
             }
 

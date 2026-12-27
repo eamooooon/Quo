@@ -203,6 +203,18 @@ internal static class WindowsStrings
         ["windows_platform_synced"] = ("Synced via Platform", "Platform 同步", "Platform 同步"),
         ["windows_key_viewing"] = ("Viewing", "当前查看", "目前檢視"),
         ["windows_key_view"] = ("View", "查看", "檢視"),
+        ["windows_alert_5h_title"] = ("5-hour quota alert", "5 小时配额预警", "5 小時配額預警"),
+        ["windows_alert_weekly_title"] = ("Weekly quota alert", "每周配额预警", "每週配額預警"),
+        ["windows_alert_5h_short"] = ("5h", "5 小时", "5 小時"),
+        ["windows_alert_weekly_short"] = ("Weekly", "每周", "每週"),
+        ["windows_alert_none"] = ("Off", "关闭", "關閉"),
+        ["windows_alert_low_balance"] = ("Balance ≤", "余额低于", "餘額低於"),
+        ["windows_alert_daily_spend"] = ("Daily spend ≥", "今日消费 ≥", "今日消費 ≥"),
+        ["windows_alert_amount_unset"] = ("Not set", "未设置", "未設定"),
+        ["windows_balance_alert_title"] = ("%@ low balance", "%@ 余额不足提醒", "%@ 餘額不足提醒"),
+        ["windows_balance_alert_body"] = ("Balance %@ has dropped below %@.", "当前余额 %@，已低于预警金额 %@。", "目前餘額 %@，已低於預警金額 %@。"),
+        ["windows_spend_alert_title"] = ("%@ daily spend alert", "%@ 今日消费提醒", "%@ 今日消費提醒"),
+        ["windows_spend_alert_body"] = ("Today's spend %@ has reached %@.", "今日已消费 %@，已达到预警金额 %@。", "今日已消費 %@，已達到預警金額 %@。"),
     };
 
     public static bool TryGet(string languageCode, string key, out string value)
