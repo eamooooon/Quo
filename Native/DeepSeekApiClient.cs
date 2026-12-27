@@ -150,7 +150,7 @@ public sealed class DeepSeekApiClient
         {
             try
             {
-                var official = await FetchPlatformUsageAsync(platformToken, ct);
+                var official = await FetchPlatformUsageAsync(platformToken, account, ct);
                 if (official != null)
                 {
                     return official;
@@ -167,23 +167,55 @@ public sealed class DeepSeekApiClient
 
     private string? ResolvePlatformToken()
     {
-        var cfg = this.configStore.GetPlatformToken("deepseek");
-        if (!string.IsNullOrEmpty(cfg))
+        var raw = this.configStore.GetPlatformToken("deepseek");
+        if (string.IsNullOrEmpty(raw))
         {
-            return cfg;
-        }
-        foreach (var env in new[] { "DEEPSEEK_PLATFORM_TOKEN", "DEEPSEEK_USER_TOKEN" })
-        {
-            var val = NativeHttp.CleanTrim(Environment.GetEnvironmentVariable(env));
-            if (!string.IsNullOrEmpty(val))
+            foreach (var env in new[] { "DEEPSEEK_PLATFORM_TOKEN", "DEEPSEEK_USER_TOKEN" })
             {
-                return val;
+                var val = NativeHttp.CleanTrim(Environment.GetEnvironmentVariable(env));
+                if (!string.IsNullOrEmpty(val))
+                {
+                    raw = val;
+                    break;
+                }
             }
         }
-        return null;
+        return NormalizePlatformToken(raw);
     }
 
-    private static async Task<CostPayload?> FetchPlatformUsageAsync(string platformToken, CancellationToken ct)
+    private static string? NormalizePlatformToken(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+        var tok = raw.Trim();
+        if (tok.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(tok);
+                var val = NativeHttp.ReadString(doc.RootElement, "value", "token");
+                if (!string.IsNullOrEmpty(val))
+                {
+                    tok = val.Trim();
+                }
+            }
+            catch
+            {
+            }
+        }
+        if (tok.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            tok = tok[7..].Trim();
+        }
+        return string.IsNullOrEmpty(tok) ? null : tok;
+    }
+
+    private static async Task<CostPayload?> FetchPlatformUsageAsync(
+        string platformToken,
+        AccountStore.ProviderAccount? account,
+        CancellationToken ct)
     {
         var now = DateTimeOffset.Now;
         var todayLocal = now.Date;
@@ -219,10 +251,6 @@ public sealed class DeepSeekApiClient
             return null;
         }
 
-        var dayTokens = new Dictionary<string, long>(StringComparer.Ordinal);
-        var dayCosts = new Dictionary<string, double>(StringComparer.Ordinal);
-        string currency = "CNY";
-
         static JsonElement? UnwrapBizData(JsonDocument? doc)
         {
             if (doc == null) return null;
@@ -232,47 +260,200 @@ public sealed class DeepSeekApiClient
             return cur;
         }
 
-        void CollectDaily(JsonElement? root, bool isCost)
+        // Check if any series matches the active account's API key suffix (last 4 chars) for per-key filtering.
+        var keySuffix = account?.ApiKey is { Length: >= 4 } ak ? ak.Trim()[^4..] : null;
+        bool MatchesKey(JsonElement series)
         {
-            if (root is not { } el || el.ValueKind != JsonValueKind.Object) return;
-            var curStr = NativeHttp.ReadString(el, "currency");
-            if (!string.IsNullOrEmpty(curStr)) currency = curStr;
-
-            // DeepSeek returns either `data` / `days` / `list` arrays or date-keyed dictionaries.
-            foreach (var prop in el.EnumerateObject())
+            if (string.IsNullOrEmpty(keySuffix)) return false;
+            if (series.TryGetProperty("api_key", out var keyObj) && keyObj.ValueKind == JsonValueKind.Object)
             {
-                if (prop.Value.ValueKind == JsonValueKind.Array)
+                var sid = NativeHttp.ReadString(keyObj, "sensitive_id");
+                if (!string.IsNullOrEmpty(sid) && sid.EndsWith(keySuffix, StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var item in prop.Value.EnumerateArray())
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        var amtBiz = UnwrapBizData(amtDoc);
+        var costBiz = UnwrapBizData(costDoc);
+
+        var hasMatchedSeries = false;
+        if (!string.IsNullOrEmpty(keySuffix) && amtBiz is { } ab && ab.TryGetProperty("series", out var asArr) && asArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var s in asArr.EnumerateArray())
+            {
+                if (MatchesKey(s))
+                {
+                    hasMatchedSeries = true;
+                    break;
+                }
+            }
+        }
+
+        var dayTokens = new Dictionary<string, long>(StringComparer.Ordinal);
+        var dayCosts = new Dictionary<string, double>(StringComparer.Ordinal);
+        var dayModels = new Dictionary<string, Dictionary<string, (long Tokens, double Cost)>>(StringComparer.Ordinal);
+        string currency = "CNY";
+
+        static string SeriesModelLabel(JsonElement series, bool includeKeyName)
+        {
+            var model = NativeHttp.ReadString(series, "model") ?? "deepseek";
+            if (includeKeyName && series.TryGetProperty("api_key", out var ko) && ko.ValueKind == JsonValueKind.Object)
+            {
+                var keyName = NativeHttp.ReadString(ko, "name");
+                if (!string.IsNullOrEmpty(keyName))
+                {
+                    return $"{model} ({keyName})";
+                }
+            }
+            return model;
+        }
+
+        static double ReadFlexibleDouble(JsonElement el, string prop)
+        {
+            if (!el.TryGetProperty(prop, out var v)) return 0;
+            if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d)) return d;
+            if (v.ValueKind == JsonValueKind.String && double.TryParse(v.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)) return parsed;
+            return 0;
+        }
+
+        static string? BucketDayKey(JsonElement bucket)
+        {
+            var ts = NativeHttp.ReadInt64(bucket, "time");
+            if (ts is > 0)
+            {
+                return DateTimeOffset.FromUnixTimeSeconds(ts.Value).ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+            var dateStr = NativeHttp.ReadString(bucket, "date", "day");
+            return !string.IsNullOrEmpty(dateStr) && dateStr.Length >= 10 ? dateStr[..10] : null;
+        }
+
+        // Parse `/usage/by_api_key/amount`: biz_data.series[].buckets[].usage
+        if (amtBiz is { } amtRoot && amtRoot.TryGetProperty("series", out var amtSeries) && amtSeries.ValueKind == JsonValueKind.Array)
+        {
+            var distinctKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in amtSeries.EnumerateArray())
+            {
+                if (s.TryGetProperty("api_key", out var ko) && ko.ValueKind == JsonValueKind.Object)
+                {
+                    distinctKeys.Add(NativeHttp.ReadString(ko, "tracking_id", "name") ?? "");
+                }
+            }
+            var showKeyInModel = !hasMatchedSeries && distinctKeys.Count > 1;
+
+            foreach (var series in amtSeries.EnumerateArray())
+            {
+                if (hasMatchedSeries && !MatchesKey(series)) continue;
+                if (!series.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array) continue;
+                var modelLabel = SeriesModelLabel(series, showKeyInModel);
+
+                foreach (var bucket in buckets.EnumerateArray())
+                {
+                    var date = BucketDayKey(bucket);
+                    if (date == null) continue;
+                    long tokens = 0;
+                    if (bucket.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
                     {
-                        if (item.ValueKind != JsonValueKind.Object) continue;
-                        var date = NativeHttp.ReadString(item, "date", "day", "time");
-                        if (string.IsNullOrEmpty(date) || date.Length < 10) continue;
-                        date = date[..10];
-                        if (isCost)
+                        tokens += NativeHttp.ReadInt64(u, "PROMPT_CACHE_MISS_TOKEN") ?? 0;
+                        tokens += NativeHttp.ReadInt64(u, "PROMPT_CACHE_HIT_TOKEN") ?? 0;
+                        tokens += NativeHttp.ReadInt64(u, "RESPONSE_TOKEN") ?? 0;
+                    }
+                    if (tokens <= 0) continue;
+
+                    dayTokens[date] = dayTokens.GetValueOrDefault(date) + tokens;
+                    if (!dayModels.TryGetValue(date, out var dm))
+                    {
+                        dayModels[date] = dm = new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase);
+                    }
+                    dm.TryGetValue(modelLabel, out var mAcc);
+                    dm[modelLabel] = (mAcc.Tokens + tokens, mAcc.Cost);
+                }
+            }
+        }
+
+        // Parse `/usage/by_api_key/cost`: biz_data.data[].series[].buckets[].cost
+        if (costBiz is { } costRoot && costRoot.TryGetProperty("data", out var currencyGroups) && currencyGroups.ValueKind == JsonValueKind.Array)
+        {
+            JsonElement? chosenGroup = null;
+            foreach (var grp in currencyGroups.EnumerateArray())
+            {
+                if (chosenGroup == null) chosenGroup = grp;
+                if (string.Equals(NativeHttp.ReadString(grp, "currency"), "CNY", StringComparison.OrdinalIgnoreCase))
+                {
+                    chosenGroup = grp;
+                    break;
+                }
+            }
+            if (chosenGroup is { } g)
+            {
+                currency = NativeHttp.ReadString(g, "currency") ?? "CNY";
+                if (g.TryGetProperty("series", out var costSeries) && costSeries.ValueKind == JsonValueKind.Array)
+                {
+                    var distinctKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var s in costSeries.EnumerateArray())
+                    {
+                        if (s.TryGetProperty("api_key", out var ko) && ko.ValueKind == JsonValueKind.Object)
                         {
-                            var val = NativeHttp.ReadDouble(item, "total", "cost", "amount", "value") ?? 0;
-                            dayCosts[date] = dayCosts.GetValueOrDefault(date) + val;
+                            distinctKeys.Add(NativeHttp.ReadString(ko, "tracking_id", "name") ?? "");
                         }
-                        else
+                    }
+                    var showKeyInModel = !hasMatchedSeries && distinctKeys.Count > 1;
+
+                    foreach (var series in costSeries.EnumerateArray())
+                    {
+                        if (hasMatchedSeries && !MatchesKey(series)) continue;
+                        if (!series.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array) continue;
+                        var modelLabel = SeriesModelLabel(series, showKeyInModel);
+
+                        foreach (var bucket in buckets.EnumerateArray())
                         {
-                            var val = NativeHttp.ReadInt64(item, "total_tokens", "tokens", "total", "amount", "value") ?? 0;
-                            dayTokens[date] = dayTokens.GetValueOrDefault(date) + val;
+                            var date = BucketDayKey(bucket);
+                            if (date == null) continue;
+                            var costVal = ReadFlexibleDouble(bucket, "cost");
+                            if (costVal <= 0) continue;
+
+                            dayCosts[date] = dayCosts.GetValueOrDefault(date) + costVal;
+                            if (!dayModels.TryGetValue(date, out var dm))
+                            {
+                                dayModels[date] = dm = new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase);
+                            }
+                            dm.TryGetValue(modelLabel, out var mAcc);
+                            dm[modelLabel] = (mAcc.Tokens, mAcc.Cost + costVal);
                         }
                     }
                 }
             }
         }
 
-        CollectDaily(UnwrapBizData(amtDoc), isCost: false);
-        CollectDaily(UnwrapBizData(costDoc), isCost: true);
-
         var allDays = dayTokens.Keys.Union(dayCosts.Keys).OrderBy(k => k, StringComparer.Ordinal).ToList();
-        var daily = allDays.Select(d => new CostDailyEntry
+        var daily = allDays.Select(d =>
         {
-            Date = d,
-            TotalTokens = dayTokens.GetValueOrDefault(d),
-            TotalCost = dayCosts.GetValueOrDefault(d),
+            List<CostModelBreakdown>? breakdowns = null;
+            List<string>? modelsUsed = null;
+            if (dayModels.TryGetValue(d, out var dm) && dm.Count > 0)
+            {
+                breakdowns = dm
+                    .OrderByDescending(kv => kv.Value.Cost)
+                    .ThenByDescending(kv => kv.Value.Tokens)
+                    .Select(kv => new CostModelBreakdown
+                    {
+                        ModelName = kv.Key,
+                        TotalTokens = kv.Value.Tokens,
+                        Cost = kv.Value.Cost,
+                    })
+                    .ToList();
+                modelsUsed = breakdowns.Select(b => b.ModelName).ToList();
+            }
+            return new CostDailyEntry
+            {
+                Date = d,
+                TotalTokens = dayTokens.GetValueOrDefault(d),
+                TotalCost = dayCosts.GetValueOrDefault(d),
+                ModelsUsed = modelsUsed,
+                ModelBreakdowns = breakdowns,
+            };
         }).ToList();
 
         var todayKey = todayLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
