@@ -198,6 +198,8 @@ internal static class WindowsStrings
             "每个 API Key 会独立统计余额与消费，可随时切换或删除。",
             "每個 API 金鑰會獨立統計餘額與消費，可隨時切換或刪除。"),
         ["windows_drag_to_reorder"] = ("Drag to reorder", "按住拖动可排序", "拖曳以調整順序"),
+        ["windows_account_rename"] = ("Rename", "备注", "備註"),
+        ["windows_account_cancel"] = ("Cancel", "取消", "取消"),
     };
 
     public static bool TryGet(string languageCode, string key, out string value)

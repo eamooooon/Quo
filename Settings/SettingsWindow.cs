@@ -49,6 +49,7 @@ public sealed class SettingsWindow : Window
     private Point? sidebarDragOrigin;
     private string? sidebarDragProvider;
     private bool sidebarDragInProgress;
+    private string? editingAccountId;
 
     public SettingsWindow(AppController controller)
     {
@@ -1401,35 +1402,103 @@ public sealed class SettingsWindow : Window
             foreach (var acc in accounts)
             {
                 var isActive = acc.Id == activeId;
+                var targetId = acc.Id;
                 var controls = new StackPanel { Orientation = Orientation.Horizontal };
-                if (!isActive)
+                if (this.editingAccountId == acc.Id)
                 {
-                    var switchBtn = new Button
+                    var renameBox = new TextBox
                     {
-                        Content = L("windows_account_switch"),
+                        Text = acc.Label ?? acc.DisplayName,
+                        Width = 140,
+                        Margin = new Thickness(0, 0, 6, 0),
+                        VerticalContentAlignment = VerticalAlignment.Center,
+                    };
+                    void CommitRename()
+                    {
+                        store.RenameAccount(entry.Provider, targetId, renameBox.Text);
+                        this.editingAccountId = null;
+                        this.ShowPane();
+                    }
+                    renameBox.KeyDown += (_, args) =>
+                    {
+                        if (args.Key == Key.Enter)
+                        {
+                            CommitRename();
+                            args.Handled = true;
+                        }
+                        else if (args.Key == Key.Escape)
+                        {
+                            this.editingAccountId = null;
+                            this.ShowPane();
+                            args.Handled = true;
+                        }
+                    };
+                    var saveBtn = new Button
+                    {
+                        Content = L("windows_api_key_save"),
                         Padding = new Thickness(10, 4, 10, 4),
                         Margin = new Thickness(0, 0, 6, 0),
                     };
-                    var targetId = acc.Id;
-                    switchBtn.Click += (_, _) =>
+                    saveBtn.Click += (_, _) => CommitRename();
+                    var cancelBtn = new Button
                     {
-                        store.SelectAccount(entry.Provider, targetId);
+                        Content = L("windows_account_cancel"),
+                        Padding = new Thickness(10, 4, 10, 4),
+                    };
+                    cancelBtn.Click += (_, _) =>
+                    {
+                        this.editingAccountId = null;
                         this.ShowPane();
                     };
-                    controls.Children.Add(switchBtn);
+                    controls.Children.Add(renameBox);
+                    controls.Children.Add(saveBtn);
+                    controls.Children.Add(cancelBtn);
                 }
-                var delBtn = new Button
+                else
                 {
-                    Content = L("windows_account_delete"),
-                    Padding = new Thickness(10, 4, 10, 4),
-                };
-                var removeId = acc.Id;
-                delBtn.Click += (_, _) =>
-                {
-                    store.RemoveAccount(entry.Provider, removeId);
-                    this.ShowPane();
-                };
-                controls.Children.Add(delBtn);
+                    if (!isActive)
+                    {
+                        var switchBtn = new Button
+                        {
+                            Content = L("windows_account_switch"),
+                            Padding = new Thickness(10, 4, 10, 4),
+                            Margin = new Thickness(0, 0, 6, 0),
+                        };
+                        switchBtn.Click += (_, _) =>
+                        {
+                            store.SelectAccount(entry.Provider, targetId);
+                            this.ShowPane();
+                        };
+                        controls.Children.Add(switchBtn);
+                    }
+                    var renameBtn = new Button
+                    {
+                        Content = L("windows_account_rename"),
+                        Padding = new Thickness(10, 4, 10, 4),
+                        Margin = new Thickness(0, 0, 6, 0),
+                    };
+                    renameBtn.Click += (_, _) =>
+                    {
+                        this.editingAccountId = targetId;
+                        this.ShowPane();
+                    };
+                    controls.Children.Add(renameBtn);
+                    var delBtn = new Button
+                    {
+                        Content = L("windows_account_delete"),
+                        Padding = new Thickness(10, 4, 10, 4),
+                    };
+                    delBtn.Click += (_, _) =>
+                    {
+                        if (this.editingAccountId == targetId)
+                        {
+                            this.editingAccountId = null;
+                        }
+                        store.RemoveAccount(entry.Provider, targetId);
+                        this.ShowPane();
+                    };
+                    controls.Children.Add(delBtn);
+                }
 
                 var parts = new List<string>();
                 if (isActive)
@@ -1831,7 +1900,15 @@ public sealed class SettingsWindow : Window
             usage.Custom(this.CostInlineRow(cost, model.ProgressColor));
             hasContent = true;
         }
-        if (model.TokenUsage is { } tokens)
+        if (model.InlineDashboard is { } dash && dash.Kpis.Count > 0)
+        {
+            foreach (var kpi in dash.Kpis)
+            {
+                usage.Info(kpi.Title, kpi.Value);
+            }
+            hasContent = true;
+        }
+        else if (model.TokenUsage is { } tokens)
         {
             usage.Custom(this.InlineTextRow(tokens.Header, tokens.SessionLine));
             usage.Custom(this.InlineTextRow("", tokens.MonthLine));

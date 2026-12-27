@@ -441,7 +441,7 @@ public sealed class NativeConfigStore
             Color = "#49A3B0",
             DefaultColor = "#49A3B0",
             IconResourceName = "ProviderIcon-codex",
-            SessionLabel = "Session",
+            SessionLabel = "windows_quota_5h",
             WeeklyLabel = "Weekly",
             SupportsCredits = true,
             SupportsTokenCost = true,

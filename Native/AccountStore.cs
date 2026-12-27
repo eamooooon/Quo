@@ -261,6 +261,23 @@ public sealed class AccountStore
         }
     }
 
+    public bool RenameAccount(string provider, string accountId, string newLabel)
+    {
+        lock (FileLock)
+        {
+            var target = this.data.Accounts.FirstOrDefault(a =>
+                a.Id == accountId && string.Equals(a.Provider, provider, StringComparison.OrdinalIgnoreCase));
+            if (target == null)
+            {
+                return false;
+            }
+            var trimmed = newLabel?.Trim();
+            target.Label = string.IsNullOrEmpty(trimmed) ? null : trimmed;
+            this.SaveUnlocked();
+            return true;
+        }
+    }
+
     public bool RemoveAccount(string provider, string accountId)
     {
         lock (FileLock)

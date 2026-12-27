@@ -326,6 +326,11 @@ public sealed class UsageStore
         {
             this.accountPayloads[$"{payload.Provider}:{accountId}"] = payload;
         }
+        if (payload.Provider == "deepseek" && !this.Costs.ContainsKey("deepseek"))
+        {
+            var active = this.accounts.GetActiveAccount("deepseek");
+            this.Costs["deepseek"] = this.deepSeekApi.BuildLocalCostSnapshot(active);
+        }
         this.Errors.Remove(payload.Provider);
         this.StaleProviders.Remove(payload.Provider);
     }
@@ -426,6 +431,16 @@ public sealed class UsageStore
         this.NotifyChanged();
         _ = this.RefreshSingleProviderAsync(provider);
         return acc;
+    }
+
+    public bool RenameAccount(string provider, string accountId, string newLabel)
+    {
+        var ok = this.accounts.RenameAccount(provider, accountId, newLabel);
+        if (ok)
+        {
+            this.NotifyChanged();
+        }
+        return ok;
     }
 
     public bool RemoveAccount(string provider, string accountId)

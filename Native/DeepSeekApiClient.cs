@@ -138,6 +138,9 @@ public sealed class DeepSeekApiClient
         }
     }
 
+    public CostPayload BuildLocalCostSnapshot(AccountStore.ProviderAccount? account = null) =>
+        BuildBalanceDeltaCostPayload(AccountSpendKey(account));
+
     public async Task<CostPayload> FetchCostAsync(
         AccountStore.ProviderAccount? account = null,
         CancellationToken ct = default)

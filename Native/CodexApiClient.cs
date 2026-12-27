@@ -171,13 +171,8 @@ public sealed class CodexApiClient
                 Credits = credits,
                 RateWindowLabels = new RateWindowLabels
                 {
-                    Primary = "Session",
+                    Primary = "windows_quota_5h",
                     Secondary = "Weekly",
-                },
-                Pace = new ProviderPacePayload
-                {
-                    Primary = ComputePace(primary),
-                    Secondary = ComputePace(secondary),
                 },
             };
         }

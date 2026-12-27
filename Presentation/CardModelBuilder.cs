@@ -371,6 +371,7 @@ public static class CardModelBuilder
         DateTimeOffset now)
     {
         var percent = Math.Clamp(showUsed ? window.UsedPercent : window.RemainingPercent, 0, 100);
+        pace ??= ComputeWindowPace(window, id, title, now);
         string? left = null;
         string? right = null;
         double? pacePercent = null;
@@ -430,6 +431,75 @@ public static class CardModelBuilder
             }
         }
         return description;
+    }
+
+    /// Computes pace (deficit/reserve + projected empty ETA) for any rate window with a reset timestamp.
+    private static PacePayload? ComputeWindowPace(RateWindow window, string id, string title, DateTimeOffset now)
+    {
+        if (!window.ResetsAt.HasValue)
+        {
+            return null;
+        }
+        var windowMinutes = window.WindowMinutes ?? InferWindowMinutes(id, title);
+        if (windowMinutes <= 0)
+        {
+            return null;
+        }
+        var durationSec = windowMinutes * 60.0;
+        var remainingSec = (window.ResetsAt.Value - now).TotalSeconds;
+        if (remainingSec <= 0 || remainingSec >= durationSec)
+        {
+            return null;
+        }
+        var elapsedSec = durationSec - remainingSec;
+        var elapsedFraction = Math.Clamp(elapsedSec / durationSec, 0.0, 1.0);
+        if (elapsedSec < 60 && window.UsedPercent <= 0)
+        {
+            return null;
+        }
+        if (elapsedSec < 60 && elapsedFraction < 0.005)
+        {
+            return null;
+        }
+        var expectedUsed = elapsedFraction * 100.0;
+        var delta = window.UsedPercent - expectedUsed;
+        var ratePerSec = elapsedSec > 0 ? window.UsedPercent / elapsedSec : 0;
+        double? etaSec = ratePerSec > 0 ? Math.Max(0, (100.0 - window.UsedPercent) / ratePerSec) : null;
+        var willLast = !etaSec.HasValue || etaSec.Value >= remainingSec;
+        var stage = delta switch
+        {
+            <= -15 => "farBehind",
+            <= -5 => "behind",
+            < 5 => "onTrack",
+            < 15 => "ahead",
+            _ => "farAhead",
+        };
+        return new PacePayload
+        {
+            Stage = stage,
+            DeltaPercent = delta,
+            ExpectedUsedPercent = expectedUsed,
+            WillLastToReset = willLast,
+            EtaSeconds = etaSec,
+        };
+    }
+
+    private static int InferWindowMinutes(string id, string title)
+    {
+        var combined = $"{id} {title}".ToLowerInvariant();
+        if (combined.Contains("5-hour") || combined.Contains("5h") || combined.Contains("5 小时") || combined.Contains("5 小時"))
+        {
+            return 300;
+        }
+        if (combined.Contains("weekly") || combined.Contains("每周") || combined.Contains("每週") || combined.Contains("7d"))
+        {
+            return 10080;
+        }
+        if (combined.Contains("daily") || combined.Contains("每日") || combined.Contains("24h"))
+        {
+            return 1440;
+        }
+        return 0;
     }
 
     /// Port of `UsagePaceText.detailLeftLabel`.
