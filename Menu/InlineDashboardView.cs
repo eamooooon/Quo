@@ -85,7 +85,7 @@ public static class InlineDashboardView
                 title,
                 Typography.Caption - 1,
                 selected ? palette.Primary : palette.Secondary,
-                selected ? FontWeights.SemiBold : FontWeights.Normal);
+                FontWeights.Normal);
             text.HorizontalAlignment = HorizontalAlignment.Center;
             text.VerticalAlignment = VerticalAlignment.Center;
             var segment = new Border

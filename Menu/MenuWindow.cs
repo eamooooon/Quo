@@ -446,7 +446,7 @@ public sealed class MenuWindow : Window
                 account.ShortLabel,
                 Typography.Caption - 1,
                 selected ? palette.Primary : palette.Secondary,
-                selected ? FontWeights.SemiBold : FontWeights.Normal);
+                FontWeights.Normal);
             text.HorizontalAlignment = HorizontalAlignment.Center;
             text.VerticalAlignment = VerticalAlignment.Center;
             text.TextTrimming = TextTrimming.CharacterEllipsis;
