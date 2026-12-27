@@ -15,7 +15,7 @@ public sealed class DeepSeekLocalScanner
 {
     public sealed record ScanResult(CostPayload Cost, CodexHistory History);
 
-    public ScanResult Scan()
+    public ScanResult Scan(CostKeyBreakdown? officialHarness = null)
     {
         var sessions = new List<CodexHistorySession>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -161,7 +161,7 @@ public sealed class DeepSeekLocalScanner
                         ? DateTimeOffset.FromUnixTimeMilliseconds(epochMs.Value)
                         : new DateTimeOffset(File.GetLastWriteTimeUtc(file), TimeSpan.Zero);
 
-                    var costCny = EstimateDeepSeekCostCny(uncachedIn, cacheRead, cacheWrite, output);
+                    var costCny = EstimateDeepSeekCostCny(model, uncachedIn, cacheRead, cacheWrite, output);
                     AddSession(id, title, model, totalTokens, cacheRead > 0 ? cacheRead : null, costCny, ts);
                 }
                 catch
@@ -221,6 +221,38 @@ public sealed class DeepSeekLocalScanner
                 }
                 catch
                 {
+                }
+            }
+        }
+
+        // Reconcile against official DeepSeek platform Harness (DSH) billing when Platform Token is configured.
+        // Local projcache only tracks main turn steps and omits background helper calls (title, web summary, etc.).
+        if (officialHarness?.Daily is { Count: > 0 } officialDays)
+        {
+            foreach (var off in officialDays)
+            {
+                var offTokens = off.TotalTokens ?? 0;
+                var offCost = off.TotalCost ?? 0;
+                if (offTokens <= 0 && offCost <= 0) continue;
+
+                dayAgg.TryGetValue(off.Date, out var localAcc);
+                var deltaTokens = Math.Max(0, offTokens - localAcc.Tokens);
+                var deltaCost = Math.Max(0, offCost - localAcc.CostCny);
+                if (deltaTokens > 0 || deltaCost > 0.0001)
+                {
+                    var topModel = off.ModelBreakdowns?.FirstOrDefault()?.ModelName ?? "deepseek-flash";
+                    var parsedDay = DateTime.TryParseExact(off.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+                        ? d
+                        : DateTime.Now.Date;
+                    var ts = new DateTimeOffset(parsedDay.AddHours(DateTime.Now.Date == parsedDay ? DateTime.Now.Hour : 12), TimeZoneInfo.Local.GetUtcOffset(parsedDay));
+                    AddSession(
+                        $"dsh-platform-delta-{off.Date}",
+                        "后台 / 辅助请求",
+                        topModel,
+                        deltaTokens > 0 ? deltaTokens : 1,
+                        null,
+                        deltaCost,
+                        ts);
                 }
             }
         }
@@ -306,9 +338,17 @@ public sealed class DeepSeekLocalScanner
         return false;
     }
 
-    /// DeepSeek API CNY pricing (¥2/1M uncached input, ¥0.2/1M cache hit, ¥2/1M cache write, ¥3/1M output).
-    private static double EstimateDeepSeekCostCny(long uncachedIn, long cacheRead, long cacheWrite, long output) =>
-        (uncachedIn * 2.0 + cacheRead * 0.2 + cacheWrite * 2.0 + output * 3.0) / 1_000_000.0;
+    /// DeepSeek API CNY pricing:
+    /// - deepseek-flash: ¥1/1M uncached input, ¥0.1/1M cache hit, ¥1/1M cache write, ¥2.8/1M output (verified against platform.deepseek.com)
+    /// - default / deepseek-chat: ¥2/1M uncached input, ¥0.2/1M cache hit, ¥2/1M cache write, ¥3/1M output
+    private static double EstimateDeepSeekCostCny(string model, long uncachedIn, long cacheRead, long cacheWrite, long output)
+    {
+        if (model.Contains("flash", StringComparison.OrdinalIgnoreCase))
+        {
+            return (uncachedIn * 1.0 + cacheRead * 0.1 + cacheWrite * 1.0 + output * 2.8) / 1_000_000.0;
+        }
+        return (uncachedIn * 2.0 + cacheRead * 0.2 + cacheWrite * 2.0 + output * 3.0) / 1_000_000.0;
+    }
 
     private static string ResolvePreviewSessionsDir()
     {

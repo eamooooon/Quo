@@ -227,6 +227,7 @@ public sealed class CostKeyBreakdown
     public string KeyId { get; set; } = "";
     public string KeyName { get; set; } = "";
     public string? SensitiveId { get; set; }
+    public bool IsHarness { get; set; }
     public long TodayTokens { get; set; }
     public double TodayCost { get; set; }
     public long TotalTokens { get; set; }

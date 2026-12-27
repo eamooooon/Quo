@@ -270,26 +270,30 @@ public sealed class DeepSeekApiClient
             string KeyId,
             string KeyName,
             string? SensitiveId,
+            bool IsHarness,
             Dictionary<string, long> DayTokens,
             Dictionary<string, double> DayCosts,
             Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> DayModels)>(StringComparer.OrdinalIgnoreCase);
         string currency = "CNY";
 
-        (string KeyId, string KeyName, string? SensitiveId) ExtractKeyMeta(JsonElement series)
+        (string KeyId, string KeyName, string? SensitiveId, bool IsHarness) ExtractKeyMeta(JsonElement series)
         {
             if (series.TryGetProperty("api_key", out var ko) && ko.ValueKind == JsonValueKind.Object)
             {
                 var tid = NativeHttp.ReadString(ko, "tracking_id");
                 var name = NativeHttp.ReadString(ko, "name");
                 var sid = NativeHttp.ReadString(ko, "sensitive_id");
+                var keyType = NativeHttp.ReadString(ko, "key_type");
+                var isHarness = string.Equals(keyType, "DSH", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(sid, "Managed by Harness", StringComparison.OrdinalIgnoreCase);
                 var id = !string.IsNullOrEmpty(tid) ? tid : (!string.IsNullOrEmpty(name) ? name : "default");
                 var display = !string.IsNullOrEmpty(name) ? name : (!string.IsNullOrEmpty(sid) ? sid : id);
-                return (id, display, sid);
+                return (id, display, sid, isHarness);
             }
-            return ("default", "Default", null);
+            return ("default", "Default", null, false);
         }
 
-        (string KeyId, string KeyName, string? SensitiveId, Dictionary<string, long> DayTokens, Dictionary<string, double> DayCosts, Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> DayModels) GetOrAddKey((string KeyId, string KeyName, string? SensitiveId) meta)
+        (string KeyId, string KeyName, string? SensitiveId, bool IsHarness, Dictionary<string, long> DayTokens, Dictionary<string, double> DayCosts, Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> DayModels) GetOrAddKey((string KeyId, string KeyName, string? SensitiveId, bool IsHarness) meta)
         {
             if (!perKey.TryGetValue(meta.KeyId, out var acc))
             {
@@ -297,6 +301,7 @@ public sealed class DeepSeekApiClient
                     meta.KeyId,
                     meta.KeyName,
                     meta.SensitiveId,
+                    meta.IsHarness,
                     new Dictionary<string, long>(StringComparer.Ordinal),
                     new Dictionary<string, double>(StringComparer.Ordinal),
                     new Dictionary<string, Dictionary<string, (long, double)>>(StringComparer.Ordinal));
@@ -460,6 +465,7 @@ public sealed class DeepSeekApiClient
                 KeyId = k.KeyId,
                 KeyName = k.KeyName,
                 SensitiveId = k.SensitiveId,
+                IsHarness = k.IsHarness,
                 TodayTokens = k.DayTokens.GetValueOrDefault(todayKey),
                 TodayCost = k.DayCosts.GetValueOrDefault(todayKey),
                 TotalTokens = k.DayTokens.Values.Sum(),

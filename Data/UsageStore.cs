@@ -592,7 +592,10 @@ public sealed class UsageStore
             }
             if (providers.Any(entry => entry.Provider == "dsh"))
             {
-                var nativeDsh = await Task.Run(() => this.deepSeekScanner.Scan());
+                var officialHarness = this.Costs.TryGetValue("deepseek", out var ds)
+                    ? ds.KeyBreakdowns?.FirstOrDefault(k => k.IsHarness)
+                    : null;
+                var nativeDsh = await Task.Run(() => this.deepSeekScanner.Scan(officialHarness));
                 this.Costs["dsh"] = nativeDsh.Cost;
                 var state = this.HistoryFor("dsh");
                 state.History = nativeDsh.History;
