@@ -532,7 +532,7 @@ public sealed class MenuWindow : Window
         else
         {
             var providerAccounts = store.Accounts(current.Provider);
-            if (providerAccounts.Count >= 2)
+            if (providerAccounts.Count >= 2 && current.Provider != "deepseek")
             {
                 this.content.Children.Add(this.BuildAccountSwitcher(palette, current.Provider, providerAccounts, store.ActiveAccountId(current.Provider)));
             }

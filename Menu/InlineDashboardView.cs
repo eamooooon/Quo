@@ -87,6 +87,7 @@ public static class InlineDashboardView
             (CodexBar.Windows.Data.CodexHistoryScope.All, L("windows_scope_all")),
         };
 
+        var compact = options.Count > 2;
         var segments = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var (key, title) in options)
         {
@@ -100,9 +101,9 @@ public static class InlineDashboardView
             text.VerticalAlignment = VerticalAlignment.Center;
             var segment = new Border
             {
-                MinWidth = 54,
+                MinWidth = compact ? 0 : 54,
                 Height = 22,
-                Padding = new Thickness(9, 0, 9, 0),
+                Padding = new Thickness(compact ? 7 : 9, 0, compact ? 7 : 9, 0),
                 CornerRadius = new CornerRadius(5),
                 Background = selected ? Palette.Brush(selectedBg) : Brushes.Transparent,
                 BorderBrush = selected ? Palette.Brush(selectedBorder) : Brushes.Transparent,

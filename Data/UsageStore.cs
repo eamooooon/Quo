@@ -111,11 +111,20 @@ public sealed class UsageStore
 
     public void SelectDeepSeekKey(string keyId)
     {
-        if (string.Equals(this.SelectedDeepSeekKeyId, keyId, StringComparison.OrdinalIgnoreCase))
+        var normalized = string.IsNullOrWhiteSpace(keyId) ? "all" : keyId;
+        if (string.Equals(this.SelectedDeepSeekKeyId, normalized, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
-        this.SelectedDeepSeekKeyId = string.IsNullOrWhiteSpace(keyId) ? "all" : keyId;
+        this.SelectedDeepSeekKeyId = normalized;
+        if (normalized.StartsWith("acc:", StringComparison.OrdinalIgnoreCase))
+        {
+            var accId = normalized[4..];
+            if (this.accounts.SetActiveAccount("deepseek", accId))
+            {
+                _ = this.RefreshSingleProviderAsync("deepseek");
+            }
+        }
         this.NotifyChanged();
     }
 
@@ -126,27 +135,60 @@ public sealed class UsageStore
         {
             return cost;
         }
-        var key = cost.KeyBreakdowns?.FirstOrDefault(k => string.Equals(k.KeyId, this.SelectedDeepSeekKeyId, StringComparison.OrdinalIgnoreCase));
-        if (key == null)
+        if (this.SelectedDeepSeekKeyId.StartsWith("acc:", StringComparison.OrdinalIgnoreCase))
         {
-            return cost;
+            var accId = this.SelectedDeepSeekKeyId[4..];
+            var acc = this.accounts.GetAccounts("deepseek").FirstOrDefault(a => string.Equals(a.Id, accId, StringComparison.OrdinalIgnoreCase));
+            if (acc != null && cost.KeyBreakdowns is { Count: > 0 } && acc.ApiKey is { Length: >= 4 } rawKey)
+            {
+                var suffix = rawKey.Trim()[^4..];
+                var matched = cost.KeyBreakdowns.FirstOrDefault(k =>
+                    !string.IsNullOrEmpty(k.SensitiveId) && k.SensitiveId.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+                if (matched != null)
+                {
+                    return ProjectKeyCost(cost, matched);
+                }
+            }
+            if (!this.HasDeepSeekPlatformToken)
+            {
+                return this.deepSeekApi.BuildLocalCostSnapshot(acc);
+            }
+            // Platform token is active, and this local key has zero usage in the 30d window.
+            return new CostPayload
+            {
+                Provider = cost.Provider,
+                Source = cost.Source,
+                UpdatedAt = cost.UpdatedAt,
+                CurrencyCode = cost.CurrencyCode,
+                SessionTokens = 0,
+                SessionCostUSD = 0,
+                HistoryDays = cost.HistoryDays,
+                HistoryLabel = cost.HistoryLabel,
+                Last30DaysTokens = 0,
+                Last30DaysCostUSD = 0,
+                Daily = new List<CostDailyEntry>(),
+                KeyBreakdowns = cost.KeyBreakdowns,
+            };
         }
-        return new CostPayload
-        {
-            Provider = cost.Provider,
-            Source = cost.Source,
-            UpdatedAt = cost.UpdatedAt,
-            CurrencyCode = cost.CurrencyCode,
-            SessionTokens = key.TodayTokens,
-            SessionCostUSD = key.TodayCost,
-            HistoryDays = cost.HistoryDays,
-            HistoryLabel = cost.HistoryLabel,
-            Last30DaysTokens = key.TotalTokens,
-            Last30DaysCostUSD = key.TotalCost,
-            Daily = key.Daily,
-            KeyBreakdowns = cost.KeyBreakdowns,
-        };
+        var key = cost.KeyBreakdowns?.FirstOrDefault(k => string.Equals(k.KeyId, this.SelectedDeepSeekKeyId, StringComparison.OrdinalIgnoreCase));
+        return key == null ? cost : ProjectKeyCost(cost, key);
     }
+
+    private static CostPayload ProjectKeyCost(CostPayload cost, CostKeyBreakdown key) => new()
+    {
+        Provider = cost.Provider,
+        Source = cost.Source,
+        UpdatedAt = cost.UpdatedAt,
+        CurrencyCode = cost.CurrencyCode,
+        SessionTokens = key.TodayTokens,
+        SessionCostUSD = key.TodayCost,
+        HistoryDays = cost.HistoryDays,
+        HistoryLabel = cost.HistoryLabel,
+        Last30DaysTokens = key.TotalTokens,
+        Last30DaysCostUSD = key.TotalCost,
+        Daily = key.Daily,
+        KeyBreakdowns = cost.KeyBreakdowns,
+    };
 
     public string? Error(string provider) => this.Errors.TryGetValue(provider, out var error) ? error : null;
 

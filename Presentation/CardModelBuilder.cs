@@ -24,7 +24,8 @@ public static class CardModelBuilder
         Color LabelColor,
         DateTimeOffset Now,
         IReadOnlyList<LocalUsageDay>? LocalDaily = null,
-        string? SelectedDeepSeekKeyId = null);
+        string? SelectedDeepSeekKeyId = null,
+        IReadOnlyList<CodexBar.Windows.Native.AccountStore.ProviderAccount>? ProviderAccounts = null);
 
     private const string AntigravityQuotaSummaryPrefix = "antigravity-quota-summary-";
 
@@ -765,17 +766,51 @@ public static class CardModelBuilder
         }
         string? scope = null;
         IReadOnlyList<(string Key, string Label)>? scopeOptions = null;
-        if (input.Entry.Provider == "deepseek" && cost.KeyBreakdowns is { Count: > 0 } dsKeys)
+        if (input.Entry.Provider == "deepseek")
         {
-            scope = string.IsNullOrWhiteSpace(input.SelectedDeepSeekKeyId) ? "all" : input.SelectedDeepSeekKeyId;
             var opts = new List<(string Key, string Label)>();
-            foreach (var k in dsKeys)
+            var matchedAccIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var localAccounts = input.ProviderAccounts ?? Array.Empty<CodexBar.Windows.Native.AccountStore.ProviderAccount>();
+
+            if (cost.KeyBreakdowns is { Count: > 0 } dsKeys)
             {
-                var shortName = k.KeyName.Length > 10 ? k.KeyName[..9] + "…" : k.KeyName;
-                opts.Add((k.KeyId, shortName));
+                foreach (var k in dsKeys)
+                {
+                    var label = k.KeyName;
+                    if (!string.IsNullOrEmpty(k.SensitiveId))
+                    {
+                        var matchedAcc = localAccounts.FirstOrDefault(a =>
+                            a.ApiKey is { Length: >= 4 } rk && k.SensitiveId.EndsWith(rk.Trim()[^4..], StringComparison.OrdinalIgnoreCase));
+                        if (matchedAcc != null)
+                        {
+                            matchedAccIds.Add(matchedAcc.Id);
+                            if (!string.IsNullOrWhiteSpace(matchedAcc.Label) && !string.Equals(matchedAcc.Label, "Default", StringComparison.OrdinalIgnoreCase))
+                            {
+                                label = matchedAcc.Label!;
+                            }
+                        }
+                    }
+                    var shortName = label.Length > 10 ? label[..9] + "…" : label;
+                    opts.Add((k.KeyId, shortName));
+                }
             }
-            opts.Add(("all", L("windows_scope_all")));
-            scopeOptions = opts;
+
+            foreach (var acc in localAccounts)
+            {
+                if (matchedAccIds.Contains(acc.Id))
+                {
+                    continue;
+                }
+                var shortName = acc.ShortLabel.Length > 10 ? acc.ShortLabel[..9] + "…" : acc.ShortLabel;
+                opts.Add(($"acc:{acc.Id}", shortName));
+            }
+
+            if (opts.Count > 0)
+            {
+                opts.Add(("all", L("windows_scope_all")));
+                scope = string.IsNullOrWhiteSpace(input.SelectedDeepSeekKeyId) ? "all" : input.SelectedDeepSeekKeyId;
+                scopeOptions = opts;
+            }
         }
         else if (UsageStore.HasSessionHistory(input.Entry.Provider) && input.LocalDaily != null)
         {
