@@ -200,6 +200,9 @@ internal static class WindowsStrings
         ["windows_drag_to_reorder"] = ("Drag to reorder", "按住拖动可排序", "拖曳以調整順序"),
         ["windows_account_rename"] = ("Rename", "备注", "備註"),
         ["windows_account_cancel"] = ("Cancel", "取消", "取消"),
+        ["windows_platform_synced"] = ("Synced via Platform", "Platform 同步", "Platform 同步"),
+        ["windows_key_viewing"] = ("Viewing", "当前查看", "目前檢視"),
+        ["windows_key_view"] = ("View", "查看", "檢視"),
     };
 
     public static bool TryGet(string languageCode, string key, out string value)

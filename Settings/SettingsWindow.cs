@@ -1434,7 +1434,12 @@ public sealed class SettingsWindow : Window
         var sectionTitle = entry.SupportsAPIKey ? L("windows_section_api_keys") : L("Accounts");
         var section = form.Section(sectionTitle, footer);
 
-        if (accounts.Count == 0)
+        var dsCost = entry.Provider == "deepseek" ? store.Cost("deepseek") : null;
+        var platformKeys = dsCost?.KeyBreakdowns;
+        var platformCurrency = dsCost?.CurrencyCode ?? "CNY";
+        var matchedPlatformIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (accounts.Count == 0 && (platformKeys == null || platformKeys.Count == 0))
         {
             var emptyText = entry.SupportsAPIKey ? L("windows_api_key_empty") : L("windows_account_empty");
             section.Row(emptyText, null, new TextBlock { Text = "" });
@@ -1555,8 +1560,54 @@ public sealed class SettingsWindow : Window
                 {
                     parts.Add(acc.Email);
                 }
+                if (platformKeys != null && acc.ApiKey is { Length: >= 4 } rawKey)
+                {
+                    var suffix = rawKey.Trim()[^4..];
+                    var matched = platformKeys.FirstOrDefault(k =>
+                        !string.IsNullOrEmpty(k.SensitiveId) && k.SensitiveId.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+                    if (matched != null)
+                    {
+                        matchedPlatformIds.Add(matched.KeyId);
+                        parts.Add($"{UsageFormatter.TokenCountString(matched.TotalTokens)} token");
+                        parts.Add(UsageFormatter.CurrencyString(matched.TotalCost, platformCurrency));
+                    }
+                }
                 var subtitle = parts.Count > 0 ? string.Join(" · ", parts) : null;
                 section.Row(acc.DisplayName, subtitle, controls);
+            }
+
+            if (platformKeys != null)
+            {
+                foreach (var pk in platformKeys)
+                {
+                    if (matchedPlatformIds.Contains(pk.KeyId))
+                    {
+                        continue;
+                    }
+                    var isViewing = string.Equals(store.SelectedDeepSeekKeyId, pk.KeyId, StringComparison.OrdinalIgnoreCase);
+                    var keyId = pk.KeyId;
+                    var pkControls = new StackPanel { Orientation = Orientation.Horizontal };
+                    var viewBtn = new Button
+                    {
+                        Content = isViewing ? L("windows_scope_all") : L("windows_key_view"),
+                        Padding = new Thickness(10, 4, 10, 4),
+                    };
+                    viewBtn.Click += (_, _) =>
+                    {
+                        store.SelectDeepSeekKey(isViewing ? "all" : keyId);
+                        this.ShowPane();
+                    };
+                    pkControls.Children.Add(viewBtn);
+
+                    var pkParts = new List<string> { isViewing ? L("windows_key_viewing") : L("windows_platform_synced") };
+                    if (!string.IsNullOrEmpty(pk.SensitiveId))
+                    {
+                        pkParts.Add(pk.SensitiveId!);
+                    }
+                    pkParts.Add($"{UsageFormatter.TokenCountString(pk.TotalTokens)} token");
+                    pkParts.Add(UsageFormatter.CurrencyString(pk.TotalCost, platformCurrency));
+                    section.Row(pk.KeyName, string.Join(" · ", pkParts), pkControls);
+                }
             }
         }
 
