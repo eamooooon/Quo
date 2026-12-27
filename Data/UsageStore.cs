@@ -107,6 +107,47 @@ public sealed class UsageStore
     public CostPayload? Cost(string provider) =>
         this.Costs.TryGetValue(provider, out var cost) ? cost : null;
 
+    public string SelectedDeepSeekKeyId { get; private set; } = "all";
+
+    public void SelectDeepSeekKey(string keyId)
+    {
+        if (string.Equals(this.SelectedDeepSeekKeyId, keyId, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        this.SelectedDeepSeekKeyId = string.IsNullOrWhiteSpace(keyId) ? "all" : keyId;
+        this.NotifyChanged();
+    }
+
+    public CostPayload? EffectiveCost(string provider)
+    {
+        var cost = this.Cost(provider);
+        if (cost == null || provider != "deepseek" || string.Equals(this.SelectedDeepSeekKeyId, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            return cost;
+        }
+        var key = cost.KeyBreakdowns?.FirstOrDefault(k => string.Equals(k.KeyId, this.SelectedDeepSeekKeyId, StringComparison.OrdinalIgnoreCase));
+        if (key == null)
+        {
+            return cost;
+        }
+        return new CostPayload
+        {
+            Provider = cost.Provider,
+            Source = cost.Source,
+            UpdatedAt = cost.UpdatedAt,
+            CurrencyCode = cost.CurrencyCode,
+            SessionTokens = key.TodayTokens,
+            SessionCostUSD = key.TodayCost,
+            HistoryDays = cost.HistoryDays,
+            HistoryLabel = cost.HistoryLabel,
+            Last30DaysTokens = key.TotalTokens,
+            Last30DaysCostUSD = key.TotalCost,
+            Daily = key.Daily,
+            KeyBreakdowns = cost.KeyBreakdowns,
+        };
+    }
+
     public string? Error(string provider) => this.Errors.TryGetValue(provider, out var error) ? error : null;
 
     public bool IsStale(string provider) => this.StaleProviders.Contains(provider);

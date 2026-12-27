@@ -500,7 +500,7 @@ public sealed class AppController : IDisposable
     public CardModel BuildCard(ProviderCatalogEntry entry, Palette palette) => CardModelBuilder.Build(new CardModelBuilder.Input(
         entry,
         this.Store.Payload(entry.Provider),
-        this.Store.Cost(entry.Provider),
+        this.Store.EffectiveCost(entry.Provider),
         this.Store.Error(entry.Provider),
         this.Store.IsRefreshing,
         this.Store.IsStale(entry.Provider),

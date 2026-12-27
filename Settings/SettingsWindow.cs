@@ -881,6 +881,48 @@ public sealed class SettingsWindow : Window
             table.Children.Add(row);
         }
         section.Custom(table);
+
+        if (cost.KeyBreakdowns is { Count: > 0 } keyList)
+        {
+            var keyTotalCost = keyList.Sum(k => k.TotalCost);
+            var keyTotalTokens = keyList.Sum(k => k.TotalTokens);
+            var keyTable = new StackPanel();
+            keyTable.Children.Add(MenuElements.Text($"API Key ({windowLabel})", Typography.Footnote, this.palette.Secondary, FontWeights.SemiBold));
+            foreach (var item in keyList)
+            {
+                var row = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
+                var share = keyTotalCost > 0
+                    ? item.TotalCost / keyTotalCost * 100
+                    : (keyTotalTokens > 0 ? item.TotalTokens / (double)keyTotalTokens * 100 : 0);
+                var nameStack = new StackPanel();
+                var label = !string.IsNullOrEmpty(item.SensitiveId) && !string.Equals(item.SensitiveId, item.KeyName, StringComparison.OrdinalIgnoreCase)
+                    ? $"{item.KeyName} · {item.SensitiveId}"
+                    : item.KeyName;
+                nameStack.Children.Add(MenuElements.Text(label, Typography.Body, this.palette.Primary));
+                nameStack.Children.Add(new UsageProgressBar
+                {
+                    Percent = share,
+                    Tint = CardModelBuilder.BrandColor(entry),
+                    Track = this.palette.ProgressTrack,
+                    Margin = new Thickness(0, 4, 24, 0),
+                    Height = 4,
+                });
+                row.Children.Add(nameStack);
+                var tokens = MenuElements.Text(L("%@ tokens", UsageFormatter.TokenCountString(item.TotalTokens)), Typography.Footnote, this.palette.Secondary);
+                tokens.HorizontalAlignment = HorizontalAlignment.Right;
+                Grid.SetColumn(tokens, 1);
+                row.Children.Add(tokens);
+                var costText = MenuElements.Text(UsageFormatter.CurrencyString(item.TotalCost, currency), Typography.Body, this.palette.Primary, FontWeights.Medium);
+                costText.HorizontalAlignment = HorizontalAlignment.Right;
+                Grid.SetColumn(costText, 2);
+                row.Children.Add(costText);
+                keyTable.Children.Add(row);
+            }
+            section.Custom(keyTable);
+        }
     }
 
     private List<InlineDashboardModel.ActivityDay> BuildActivityDays(string provider, CostPayload cost)

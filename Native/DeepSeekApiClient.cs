@@ -260,55 +260,49 @@ public sealed class DeepSeekApiClient
             return cur;
         }
 
-        // Check if any series matches the active account's API key suffix (last 4 chars) for per-key filtering.
-        var keySuffix = account?.ApiKey is { Length: >= 4 } ak ? ak.Trim()[^4..] : null;
-        bool MatchesKey(JsonElement series)
-        {
-            if (string.IsNullOrEmpty(keySuffix)) return false;
-            if (series.TryGetProperty("api_key", out var keyObj) && keyObj.ValueKind == JsonValueKind.Object)
-            {
-                var sid = NativeHttp.ReadString(keyObj, "sensitive_id");
-                if (!string.IsNullOrEmpty(sid) && sid.EndsWith(keySuffix, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         var amtBiz = UnwrapBizData(amtDoc);
         var costBiz = UnwrapBizData(costDoc);
-
-        var hasMatchedSeries = false;
-        if (!string.IsNullOrEmpty(keySuffix) && amtBiz is { } ab && ab.TryGetProperty("series", out var asArr) && asArr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var s in asArr.EnumerateArray())
-            {
-                if (MatchesKey(s))
-                {
-                    hasMatchedSeries = true;
-                    break;
-                }
-            }
-        }
 
         var dayTokens = new Dictionary<string, long>(StringComparer.Ordinal);
         var dayCosts = new Dictionary<string, double>(StringComparer.Ordinal);
         var dayModels = new Dictionary<string, Dictionary<string, (long Tokens, double Cost)>>(StringComparer.Ordinal);
+        var perKey = new Dictionary<string, (
+            string KeyId,
+            string KeyName,
+            string? SensitiveId,
+            Dictionary<string, long> DayTokens,
+            Dictionary<string, double> DayCosts,
+            Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> DayModels)>(StringComparer.OrdinalIgnoreCase);
         string currency = "CNY";
 
-        static string SeriesModelLabel(JsonElement series, bool includeKeyName)
+        (string KeyId, string KeyName, string? SensitiveId) ExtractKeyMeta(JsonElement series)
         {
-            var model = NativeHttp.ReadString(series, "model") ?? "deepseek";
-            if (includeKeyName && series.TryGetProperty("api_key", out var ko) && ko.ValueKind == JsonValueKind.Object)
+            if (series.TryGetProperty("api_key", out var ko) && ko.ValueKind == JsonValueKind.Object)
             {
-                var keyName = NativeHttp.ReadString(ko, "name");
-                if (!string.IsNullOrEmpty(keyName))
-                {
-                    return $"{model} ({keyName})";
-                }
+                var tid = NativeHttp.ReadString(ko, "tracking_id");
+                var name = NativeHttp.ReadString(ko, "name");
+                var sid = NativeHttp.ReadString(ko, "sensitive_id");
+                var id = !string.IsNullOrEmpty(tid) ? tid : (!string.IsNullOrEmpty(name) ? name : "default");
+                var display = !string.IsNullOrEmpty(name) ? name : (!string.IsNullOrEmpty(sid) ? sid : id);
+                return (id, display, sid);
             }
-            return model;
+            return ("default", "Default", null);
+        }
+
+        (string KeyId, string KeyName, string? SensitiveId, Dictionary<string, long> DayTokens, Dictionary<string, double> DayCosts, Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> DayModels) GetOrAddKey((string KeyId, string KeyName, string? SensitiveId) meta)
+        {
+            if (!perKey.TryGetValue(meta.KeyId, out var acc))
+            {
+                acc = (
+                    meta.KeyId,
+                    meta.KeyName,
+                    meta.SensitiveId,
+                    new Dictionary<string, long>(StringComparer.Ordinal),
+                    new Dictionary<string, double>(StringComparer.Ordinal),
+                    new Dictionary<string, Dictionary<string, (long, double)>>(StringComparer.Ordinal));
+                perKey[meta.KeyId] = acc;
+            }
+            return acc;
         }
 
         static double ReadFlexibleDouble(JsonElement el, string prop)
@@ -333,21 +327,11 @@ public sealed class DeepSeekApiClient
         // Parse `/usage/by_api_key/amount`: biz_data.series[].buckets[].usage
         if (amtBiz is { } amtRoot && amtRoot.TryGetProperty("series", out var amtSeries) && amtSeries.ValueKind == JsonValueKind.Array)
         {
-            var distinctKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var s in amtSeries.EnumerateArray())
-            {
-                if (s.TryGetProperty("api_key", out var ko) && ko.ValueKind == JsonValueKind.Object)
-                {
-                    distinctKeys.Add(NativeHttp.ReadString(ko, "tracking_id", "name") ?? "");
-                }
-            }
-            var showKeyInModel = !hasMatchedSeries && distinctKeys.Count > 1;
-
             foreach (var series in amtSeries.EnumerateArray())
             {
-                if (hasMatchedSeries && !MatchesKey(series)) continue;
                 if (!series.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array) continue;
-                var modelLabel = SeriesModelLabel(series, showKeyInModel);
+                var model = NativeHttp.ReadString(series, "model") ?? "deepseek";
+                var keyAcc = GetOrAddKey(ExtractKeyMeta(series));
 
                 foreach (var bucket in buckets.EnumerateArray())
                 {
@@ -367,8 +351,16 @@ public sealed class DeepSeekApiClient
                     {
                         dayModels[date] = dm = new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase);
                     }
-                    dm.TryGetValue(modelLabel, out var mAcc);
-                    dm[modelLabel] = (mAcc.Tokens + tokens, mAcc.Cost);
+                    dm.TryGetValue(model, out var mAcc);
+                    dm[model] = (mAcc.Tokens + tokens, mAcc.Cost);
+
+                    keyAcc.DayTokens[date] = keyAcc.DayTokens.GetValueOrDefault(date) + tokens;
+                    if (!keyAcc.DayModels.TryGetValue(date, out var kdm))
+                    {
+                        keyAcc.DayModels[date] = kdm = new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase);
+                    }
+                    kdm.TryGetValue(model, out var kmAcc);
+                    kdm[model] = (kmAcc.Tokens + tokens, kmAcc.Cost);
                 }
             }
         }
@@ -391,21 +383,11 @@ public sealed class DeepSeekApiClient
                 currency = NativeHttp.ReadString(g, "currency") ?? "CNY";
                 if (g.TryGetProperty("series", out var costSeries) && costSeries.ValueKind == JsonValueKind.Array)
                 {
-                    var distinctKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var s in costSeries.EnumerateArray())
-                    {
-                        if (s.TryGetProperty("api_key", out var ko) && ko.ValueKind == JsonValueKind.Object)
-                        {
-                            distinctKeys.Add(NativeHttp.ReadString(ko, "tracking_id", "name") ?? "");
-                        }
-                    }
-                    var showKeyInModel = !hasMatchedSeries && distinctKeys.Count > 1;
-
                     foreach (var series in costSeries.EnumerateArray())
                     {
-                        if (hasMatchedSeries && !MatchesKey(series)) continue;
                         if (!series.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array) continue;
-                        var modelLabel = SeriesModelLabel(series, showKeyInModel);
+                        var model = NativeHttp.ReadString(series, "model") ?? "deepseek";
+                        var keyAcc = GetOrAddKey(ExtractKeyMeta(series));
 
                         foreach (var bucket in buckets.EnumerateArray())
                         {
@@ -419,44 +401,75 @@ public sealed class DeepSeekApiClient
                             {
                                 dayModels[date] = dm = new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase);
                             }
-                            dm.TryGetValue(modelLabel, out var mAcc);
-                            dm[modelLabel] = (mAcc.Tokens, mAcc.Cost + costVal);
+                            dm.TryGetValue(model, out var mAcc);
+                            dm[model] = (mAcc.Tokens, mAcc.Cost + costVal);
+
+                            keyAcc.DayCosts[date] = keyAcc.DayCosts.GetValueOrDefault(date) + costVal;
+                            if (!keyAcc.DayModels.TryGetValue(date, out var kdm))
+                            {
+                                keyAcc.DayModels[date] = kdm = new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase);
+                            }
+                            kdm.TryGetValue(model, out var kmAcc);
+                            kdm[model] = (kmAcc.Tokens, kmAcc.Cost + costVal);
                         }
                     }
                 }
             }
         }
 
-        var allDays = dayTokens.Keys.Union(dayCosts.Keys).OrderBy(k => k, StringComparer.Ordinal).ToList();
-        var daily = allDays.Select(d =>
+        static List<CostDailyEntry> BuildDailyList(
+            Dictionary<string, long> tokensByDay,
+            Dictionary<string, double> costsByDay,
+            Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> modelsByDay)
         {
-            List<CostModelBreakdown>? breakdowns = null;
-            List<string>? modelsUsed = null;
-            if (dayModels.TryGetValue(d, out var dm) && dm.Count > 0)
+            var days = tokensByDay.Keys.Union(costsByDay.Keys).OrderBy(k => k, StringComparer.Ordinal).ToList();
+            return days.Select(d =>
             {
-                breakdowns = dm
-                    .OrderByDescending(kv => kv.Value.Cost)
-                    .ThenByDescending(kv => kv.Value.Tokens)
-                    .Select(kv => new CostModelBreakdown
-                    {
-                        ModelName = kv.Key,
-                        TotalTokens = kv.Value.Tokens,
-                        Cost = kv.Value.Cost,
-                    })
-                    .ToList();
-                modelsUsed = breakdowns.Select(b => b.ModelName).ToList();
-            }
-            return new CostDailyEntry
-            {
-                Date = d,
-                TotalTokens = dayTokens.GetValueOrDefault(d),
-                TotalCost = dayCosts.GetValueOrDefault(d),
-                ModelsUsed = modelsUsed,
-                ModelBreakdowns = breakdowns,
-            };
-        }).ToList();
+                List<CostModelBreakdown>? breakdowns = null;
+                List<string>? modelsUsed = null;
+                if (modelsByDay.TryGetValue(d, out var dm) && dm.Count > 0)
+                {
+                    breakdowns = dm
+                        .OrderByDescending(kv => kv.Value.Cost)
+                        .ThenByDescending(kv => kv.Value.Tokens)
+                        .Select(kv => new CostModelBreakdown
+                        {
+                            ModelName = kv.Key,
+                            TotalTokens = kv.Value.Tokens,
+                            Cost = kv.Value.Cost,
+                        })
+                        .ToList();
+                    modelsUsed = breakdowns.Select(b => b.ModelName).ToList();
+                }
+                return new CostDailyEntry
+                {
+                    Date = d,
+                    TotalTokens = tokensByDay.GetValueOrDefault(d),
+                    TotalCost = costsByDay.GetValueOrDefault(d),
+                    ModelsUsed = modelsUsed,
+                    ModelBreakdowns = breakdowns,
+                };
+            }).ToList();
+        }
 
         var todayKey = todayLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var daily = BuildDailyList(dayTokens, dayCosts, dayModels);
+        var keyBreakdowns = perKey.Values
+            .Select(k => new CostKeyBreakdown
+            {
+                KeyId = k.KeyId,
+                KeyName = k.KeyName,
+                SensitiveId = k.SensitiveId,
+                TodayTokens = k.DayTokens.GetValueOrDefault(todayKey),
+                TodayCost = k.DayCosts.GetValueOrDefault(todayKey),
+                TotalTokens = k.DayTokens.Values.Sum(),
+                TotalCost = k.DayCosts.Values.Sum(),
+                Daily = BuildDailyList(k.DayTokens, k.DayCosts, k.DayModels),
+            })
+            .OrderByDescending(k => k.TotalCost)
+            .ThenByDescending(k => k.TotalTokens)
+            .ToList();
+
         return new CostPayload
         {
             Provider = "deepseek",
@@ -469,6 +482,7 @@ public sealed class DeepSeekApiClient
             Last30DaysTokens = dayTokens.Values.Sum(),
             Last30DaysCostUSD = dayCosts.Values.Sum(),
             Daily = daily,
+            KeyBreakdowns = keyBreakdowns,
         };
     }
 

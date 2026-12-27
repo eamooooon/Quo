@@ -217,8 +217,21 @@ public sealed class CostPayload
     public double? Last30DaysCostUSD { get; set; }
     public double? MeteredCostUSD { get; set; }
     public List<CostDailyEntry> Daily { get; set; } = new();
+    public List<CostKeyBreakdown>? KeyBreakdowns { get; set; }
     public ProviderErrorPayload? Error { get; set; }
     public int? IncompleteRequestCount { get; set; }
+}
+
+public sealed class CostKeyBreakdown
+{
+    public string KeyId { get; set; } = "";
+    public string KeyName { get; set; } = "";
+    public string? SensitiveId { get; set; }
+    public long TodayTokens { get; set; }
+    public double TodayCost { get; set; }
+    public long TotalTokens { get; set; }
+    public double TotalCost { get; set; }
+    public List<CostDailyEntry> Daily { get; set; } = new();
 }
 
 public sealed class CostDailyEntry
