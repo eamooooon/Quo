@@ -961,7 +961,7 @@ public static class CardModelBuilder
         kpis.Add(new(
             $"{L("windows_cycle_current")} {RangeTag(currentStart, cycleEndHour)}",
             FormatCycleValue(curTokens, curCost, curHasCost, currentUsedPct),
-            true));
+            false));
         kpis.Add(new(
             $"{L("windows_cycle_previous")} {RangeTag(prevStart, currentStart)}",
             FormatCycleValue(prevTokens, prevCost, prevHasCost, prevUsedPct),
