@@ -46,6 +46,9 @@ public sealed class SettingsWindow : Window
     private bool inactiveExpanded;
     private bool showAllProviders;
     private Palette palette = Palette.Current;
+    private Point? sidebarDragOrigin;
+    private string? sidebarDragProvider;
+    private bool sidebarDragInProgress;
 
     public SettingsWindow(AppController controller)
     {
@@ -62,7 +65,7 @@ public sealed class SettingsWindow : Window
             : Palette.Brush(this.palette.WindowBackground);
         try
         {
-            this.Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/CodexBar.ico"));
+            this.Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/Quo.ico"));
         }
         catch (IOException)
         {
@@ -182,10 +185,9 @@ public sealed class SettingsWindow : Window
         });
 
         var catalog = this.controller.Store.Catalog.ToList();
+        // Preserve config.json ordering so drag-to-reorder stays in sync with the main panel switcher.
         var enabled = catalog
             .Where(entry => entry.Enabled)
-            .OrderBy(entry => MainstreamRank.TryGetValue(entry.Provider, out var rank) ? rank : int.MaxValue)
-            .ThenBy(entry => entry.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
         var disabledAll = catalog.Where(entry => !entry.Enabled).ToList();
         var disabledMainstream = disabledAll
@@ -431,13 +433,111 @@ public sealed class SettingsWindow : Window
                 Fill = Palette.Brush(StatusDotColor(this.controller.Store.Payload(entry.Provider)?.Status?.Indicator ?? "none")),
             };
         }
-        var row = this.SidebarRow(key, entry.DisplayName, iconHost, dot, foreground);
+        var row = (Border)this.SidebarRow(key, entry.DisplayName, iconHost, dot, foreground);
         row.Opacity = entry.Enabled || selected ? 1 : 0.72;
         var menu = new ContextMenu();
         var toggle = new MenuItem { Header = L(entry.Enabled ? "Disable" : "Enable") };
         toggle.Click += async (_, _) => await this.SetProviderEnabled(entry, !entry.Enabled);
         menu.Items.Add(toggle);
         row.ContextMenu = menu;
+
+        if (entry.Enabled)
+        {
+            const string DragFormat = "QuoProviderReorder";
+            row.ToolTip = L("windows_drag_to_reorder");
+            row.AllowDrop = true;
+            row.PreviewMouseLeftButtonDown += (_, args) =>
+            {
+                this.sidebarDragOrigin = args.GetPosition(this);
+                this.sidebarDragProvider = entry.Provider;
+            };
+            row.PreviewMouseMove += (_, args) =>
+            {
+                if (args.LeftButton != MouseButtonState.Pressed
+                    || this.sidebarDragInProgress
+                    || this.sidebarDragOrigin is not { } origin
+                    || this.sidebarDragProvider != entry.Provider)
+                {
+                    return;
+                }
+                var current = args.GetPosition(this);
+                if (Math.Abs(current.Y - origin.Y) < 6 && Math.Abs(current.X - origin.X) < 6)
+                {
+                    return;
+                }
+                this.sidebarDragInProgress = true;
+                try
+                {
+                    var data = new DataObject(DragFormat, entry.Provider);
+                    DragDrop.DoDragDrop(row, data, DragDropEffects.Move);
+                }
+                finally
+                {
+                    this.sidebarDragInProgress = false;
+                    this.sidebarDragOrigin = null;
+                    this.sidebarDragProvider = null;
+                }
+            };
+            row.DragOver += (_, args) =>
+            {
+                if (!args.Data.GetDataPresent(DragFormat))
+                {
+                    args.Effects = DragDropEffects.None;
+                    args.Handled = true;
+                    return;
+                }
+                var sourceId = args.Data.GetData(DragFormat) as string;
+                if (string.IsNullOrEmpty(sourceId) || string.Equals(sourceId, entry.Provider, StringComparison.OrdinalIgnoreCase))
+                {
+                    args.Effects = DragDropEffects.None;
+                    row.BorderThickness = new Thickness(0);
+                    args.Handled = true;
+                    return;
+                }
+                args.Effects = DragDropEffects.Move;
+                var pos = args.GetPosition(row);
+                var insertBefore = pos.Y < row.ActualHeight / 2;
+                row.BorderBrush = Palette.Brush(this.palette.Accent);
+                row.BorderThickness = insertBefore ? new Thickness(0, 2, 0, 0) : new Thickness(0, 0, 0, 2);
+                args.Handled = true;
+            };
+            row.DragLeave += (_, _) =>
+            {
+                row.BorderThickness = new Thickness(0);
+            };
+            row.Drop += (_, args) =>
+            {
+                row.BorderThickness = new Thickness(0);
+                if (!args.Data.GetDataPresent(DragFormat))
+                {
+                    return;
+                }
+                var sourceId = args.Data.GetData(DragFormat) as string;
+                if (string.IsNullOrEmpty(sourceId) || string.Equals(sourceId, entry.Provider, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                var insertBefore = args.GetPosition(row).Y < row.ActualHeight / 2;
+                var enabledIds = this.controller.Store.EnabledProviders().Select(p => p.Provider).ToList();
+                var fromIdx = enabledIds.FindIndex(id => string.Equals(id, sourceId, StringComparison.OrdinalIgnoreCase));
+                if (fromIdx < 0)
+                {
+                    return;
+                }
+                var moving = enabledIds[fromIdx];
+                enabledIds.RemoveAt(fromIdx);
+                var targetIdx = enabledIds.FindIndex(id => string.Equals(id, entry.Provider, StringComparison.OrdinalIgnoreCase));
+                if (targetIdx < 0)
+                {
+                    return;
+                }
+                enabledIds.Insert(insertBefore ? targetIdx : targetIdx + 1, moving);
+                this.controller.Store.ReorderProviders(enabledIds);
+                this.RebuildSidebar();
+                args.Handled = true;
+            };
+        }
+
         return row;
     }
 
@@ -1243,65 +1343,6 @@ public sealed class SettingsWindow : Window
             form.Section().Text(L("windows_no_cookie_note"), this.palette.Secondary);
         }
 
-        if (entry.SupportsAPIKey)
-        {
-            var credentials = form.Section(cookieEditable ? null : L("provider_section_connection"));
-            var box = new PasswordBox { MinWidth = 220 };
-            var save = new Button { Content = L("windows_api_key_save"), Padding = new Thickness(12, 3, 12, 3), Margin = new Thickness(8, 0, 0, 0) };
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            row.Children.Add(box);
-            row.Children.Add(save);
-            var subtitle = entry.ApiKeyConfigured ? L("windows_api_key_configured") : null;
-            credentials.Row(L("windows_api_key_title"), subtitle, row);
-            save.Click += async (_, _) =>
-            {
-                var key = box.Password.Trim();
-                if (key.Length == 0)
-                {
-                    return;
-                }
-                save.IsEnabled = false;
-                var error = await store.SetApiKeyAsync(entry, key);
-                save.IsEnabled = true;
-                box.Clear();
-                if (error != null)
-                {
-                    MessageBox.Show(this, error, entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
-                }
-                this.RebuildSidebar();
-                this.ShowPane();
-                _ = store.RefreshAsync();
-            };
-
-            if (entry.Provider == "deepseek")
-            {
-                var ptBox = new PasswordBox { MinWidth = 220 };
-                var ptSave = new Button { Content = L("windows_api_key_save"), Padding = new Thickness(12, 3, 12, 3), Margin = new Thickness(8, 0, 0, 0) };
-                var ptRow = new StackPanel { Orientation = Orientation.Horizontal };
-                ptRow.Children.Add(ptBox);
-                ptRow.Children.Add(ptSave);
-                var ptSub = store.HasDeepSeekPlatformToken
-                    ? $"{L("windows_api_key_configured")} · {L("windows_deepseek_platform_token_subtitle")}"
-                    : L("windows_deepseek_platform_token_subtitle");
-                credentials.Row(L("windows_deepseek_platform_token_title"), ptSub, ptRow);
-                ptSave.Click += async (_, _) =>
-                {
-                    ptSave.IsEnabled = false;
-                    var err = await store.SetDeepSeekPlatformTokenAsync(ptBox.Password);
-                    ptSave.IsEnabled = true;
-                    ptBox.Clear();
-                    if (err != null)
-                    {
-                        MessageBox.Show(this, err, entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
-                        return;
-                    }
-                    this.ShowPane();
-                    _ = store.RefreshCostAsync(force: true);
-                };
-            }
-        }
-
         if (entry.Provider == "antigravity")
         {
             var display = form.Section(L("windows_antigravity_section_display"));
@@ -1344,13 +1385,16 @@ public sealed class SettingsWindow : Window
         {
             "antigravity" => L("windows_antigravity_login_hint"),
             "codex" => L("windows_codex_add_hint"),
+            _ when entry.SupportsAPIKey => L("windows_api_key_hint"),
             _ => null,
         };
-        var section = form.Section(L("Accounts"), footer);
+        var sectionTitle = entry.SupportsAPIKey ? L("windows_section_api_keys") : L("Accounts");
+        var section = form.Section(sectionTitle, footer);
 
         if (accounts.Count == 0)
         {
-            section.Row(L("windows_account_empty"), null, new TextBlock { Text = "" });
+            var emptyText = entry.SupportsAPIKey ? L("windows_api_key_empty") : L("windows_account_empty");
+            section.Row(emptyText, null, new TextBlock { Text = "" });
         }
         else
         {
@@ -1387,7 +1431,20 @@ public sealed class SettingsWindow : Window
                 };
                 controls.Children.Add(delBtn);
 
-                var subtitle = isActive ? L("windows_account_current") : acc.Email != null && acc.Email != acc.DisplayName ? acc.Email : null;
+                var parts = new List<string>();
+                if (isActive)
+                {
+                    parts.Add(L("windows_account_current"));
+                }
+                if (!string.IsNullOrEmpty(acc.MaskedApiKey))
+                {
+                    parts.Add(acc.MaskedApiKey!);
+                }
+                else if (acc.Email != null && acc.Email != acc.DisplayName)
+                {
+                    parts.Add(acc.Email);
+                }
+                var subtitle = parts.Count > 0 ? string.Join(" · ", parts) : null;
                 section.Row(acc.DisplayName, subtitle, controls);
             }
         }
@@ -1426,20 +1483,37 @@ public sealed class SettingsWindow : Window
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             var labelBox = new TextBox
             {
-                Width = 100,
-                Margin = new Thickness(0, 0, 6, 0),
+                Width = 112,
                 VerticalContentAlignment = VerticalAlignment.Center,
-                ToolTip = L("windows_account_label_placeholder"),
             };
+            var labelPlaceholder = MenuElements.Text(L("windows_account_label_placeholder"), Typography.Footnote, this.palette.Tertiary);
+            labelPlaceholder.IsHitTestVisible = false;
+            labelPlaceholder.VerticalAlignment = VerticalAlignment.Center;
+            labelPlaceholder.Margin = new Thickness(8, 0, 4, 0);
+            labelBox.TextChanged += (_, _) =>
+                labelPlaceholder.Visibility = labelBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var labelHost = new Grid { Margin = new Thickness(0, 0, 6, 0) };
+            labelHost.Children.Add(labelBox);
+            labelHost.Children.Add(labelPlaceholder);
+
             var keyBox = new PasswordBox
             {
-                Width = 140,
-                Margin = new Thickness(0, 0, 6, 0),
+                Width = 160,
                 VerticalContentAlignment = VerticalAlignment.Center,
             };
+            var keyPlaceholder = MenuElements.Text(L("windows_api_key_placeholder"), Typography.Footnote, this.palette.Tertiary);
+            keyPlaceholder.IsHitTestVisible = false;
+            keyPlaceholder.VerticalAlignment = VerticalAlignment.Center;
+            keyPlaceholder.Margin = new Thickness(8, 0, 4, 0);
+            keyBox.PasswordChanged += (_, _) =>
+                keyPlaceholder.Visibility = keyBox.Password.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var keyHost = new Grid { Margin = new Thickness(0, 0, 6, 0) };
+            keyHost.Children.Add(keyBox);
+            keyHost.Children.Add(keyPlaceholder);
+
             var addBtn = new Button
             {
-                Content = L("windows_account_add"),
+                Content = L("windows_api_key_add"),
                 Padding = new Thickness(10, 4, 10, 4),
             };
             addBtn.Click += (_, _) =>
@@ -1449,12 +1523,40 @@ public sealed class SettingsWindow : Window
                     return;
                 }
                 store.AddApiKeyAccount(entry.Provider, labelBox.Text, keyBox.Password);
+                this.RebuildSidebar();
                 this.ShowPane();
             };
-            row.Children.Add(labelBox);
-            row.Children.Add(keyBox);
+            row.Children.Add(labelHost);
+            row.Children.Add(keyHost);
             row.Children.Add(addBtn);
-            section.Row(L("windows_account_add"), "API Key", row);
+            section.Row(L("windows_api_key_add"), null, row);
+
+            if (entry.Provider == "deepseek")
+            {
+                var ptBox = new PasswordBox { Width = 200, VerticalContentAlignment = VerticalAlignment.Center };
+                var ptSave = new Button { Content = L("windows_api_key_save"), Padding = new Thickness(12, 3, 12, 3), Margin = new Thickness(8, 0, 0, 0) };
+                var ptRow = new StackPanel { Orientation = Orientation.Horizontal };
+                ptRow.Children.Add(ptBox);
+                ptRow.Children.Add(ptSave);
+                var ptSub = store.HasDeepSeekPlatformToken
+                    ? $"{L("windows_api_key_configured")} · {L("windows_deepseek_platform_token_subtitle")}"
+                    : L("windows_deepseek_platform_token_subtitle");
+                section.Row(L("windows_deepseek_platform_token_title"), ptSub, ptRow);
+                ptSave.Click += async (_, _) =>
+                {
+                    ptSave.IsEnabled = false;
+                    var err = await store.SetDeepSeekPlatformTokenAsync(ptBox.Password);
+                    ptSave.IsEnabled = true;
+                    ptBox.Clear();
+                    if (err != null)
+                    {
+                        MessageBox.Show(this, err, entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                    this.ShowPane();
+                    _ = store.RefreshCostAsync(force: true);
+                };
+            }
         }
         else if (entry.ManualCookieSupported)
         {

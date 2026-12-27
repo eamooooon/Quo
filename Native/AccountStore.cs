@@ -55,6 +55,25 @@ public sealed class AccountStore
         }
 
         [JsonIgnore]
+        public string? MaskedApiKey
+        {
+            get
+            {
+                var k = this.ApiKey?.Trim();
+                if (string.IsNullOrEmpty(k))
+                {
+                    return null;
+                }
+                if (k.Length <= 8)
+                {
+                    return "••••" + k[^Math.Min(4, k.Length)..];
+                }
+                var prefix = k.StartsWith("sk-", StringComparison.OrdinalIgnoreCase) ? k[..3] : k[..3];
+                return $"{prefix}••••{k[^4..]}";
+            }
+        }
+
+        [JsonIgnore]
         public string ShortLabel
         {
             get
@@ -192,6 +211,12 @@ public sealed class AccountStore
                     string.Equals(a.Provider, account.Provider, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(a.AccountId, account.AccountId, StringComparison.OrdinalIgnoreCase));
             }
+            if (existing == null && !string.IsNullOrEmpty(account.ApiKey))
+            {
+                existing = this.data.Accounts.FirstOrDefault(a =>
+                    string.Equals(a.Provider, account.Provider, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(a.ApiKey, account.ApiKey, StringComparison.Ordinal));
+            }
             if (existing == null)
             {
                 existing = this.data.Accounts.FirstOrDefault(a => a.Id == account.Id);
@@ -312,10 +337,10 @@ public sealed class AccountStore
             }
         }
 
-        // 3. DeepSeek: seed if config.json or environment has a key and no account is stored yet.
+        // 3. DeepSeek & other API-key providers: seed from config.json / env / ~/.deepseek when no account is stored yet.
         if (this.GetAccounts("deepseek").Count == 0)
         {
-            var key = configStore.GetApiKey("deepseek");
+            var key = DeepSeekApiClient.ResolveDefaultApiKey(configStore);
             if (!string.IsNullOrEmpty(key))
             {
                 this.UpsertAccount(new ProviderAccount
@@ -324,6 +349,22 @@ public sealed class AccountStore
                     Label = "Default",
                     ApiKey = key,
                 }, makeActive: true);
+            }
+        }
+        foreach (var apiProvider in new[] { "openrouter", "kimi", "minimax", "zai", "copilot" })
+        {
+            if (this.GetAccounts(apiProvider).Count == 0)
+            {
+                var key = configStore.GetApiKey(apiProvider);
+                if (!string.IsNullOrEmpty(key))
+                {
+                    this.UpsertAccount(new ProviderAccount
+                    {
+                        Provider = apiProvider,
+                        Label = "Default",
+                        ApiKey = key,
+                    }, makeActive: true);
+                }
             }
         }
     }

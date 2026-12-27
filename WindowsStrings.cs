@@ -189,6 +189,15 @@ internal static class WindowsStrings
             "Paste your platform.deepseek.com web session token to fetch official daily tokens and spend. Without it, Quo tracks daily spend from balance changes.",
             "填入 platform.deepseek.com 网页端令牌即可拉取官方每日 Token 与消费明细；不填时自动按余额变动统计每日消费。",
             "填入 platform.deepseek.com 網頁端權杖即可拉取官方每日 Token 與消費明細；未填時自動依餘額變動統計每日消費。"),
+        ["windows_section_api_keys"] = ("API Keys & Accounts", "API 密钥与账号", "API 金鑰與帳號"),
+        ["windows_api_key_add"] = ("Add Key", "添加 Key", "新增金鑰"),
+        ["windows_api_key_placeholder"] = ("API Key (sk-...)", "API Key (sk-...)", "API Key (sk-...)"),
+        ["windows_api_key_empty"] = ("No API keys added yet", "暂未添加 API Key", "尚未新增 API 金鑰"),
+        ["windows_api_key_hint"] = (
+            "Each API key tracks its own balance and daily spend independently. Switch or remove keys anytime.",
+            "每个 API Key 会独立统计余额与消费，可随时切换或删除。",
+            "每個 API 金鑰會獨立統計餘額與消費，可隨時切換或刪除。"),
+        ["windows_drag_to_reorder"] = ("Drag to reorder", "按住拖动可排序", "拖曳以調整順序"),
     };
 
     public static bool TryGet(string languageCode, string key, out string value)

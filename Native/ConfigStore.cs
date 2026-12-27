@@ -144,6 +144,78 @@ public sealed class NativeConfigStore
         }
     }
 
+    public string? ReorderProviders(IReadOnlyList<string> orderedIds)
+    {
+        try
+        {
+            var path = ResolveConfigPath();
+            lock (FileLock)
+            {
+                JsonObject root;
+                if (File.Exists(path))
+                {
+                    root = JsonNode.Parse(File.ReadAllText(path))?.AsObject() ?? new JsonObject();
+                }
+                else
+                {
+                    root = new JsonObject { ["version"] = 1 };
+                }
+
+                var existing = root["providers"] as JsonArray ?? new JsonArray();
+                var byId = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+                var existingOrder = new List<string>();
+                foreach (var item in existing)
+                {
+                    if (item is JsonObject obj && obj["id"]?.GetValue<string>() is { Length: > 0 } id)
+                    {
+                        byId[id] = (JsonObject)obj.DeepClone();
+                        existingOrder.Add(id);
+                    }
+                }
+
+                var next = new JsonArray();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var id in orderedIds)
+                {
+                    if (!seen.Add(id))
+                    {
+                        continue;
+                    }
+                    if (byId.TryGetValue(id, out var node))
+                    {
+                        next.Add(node);
+                    }
+                    else
+                    {
+                        next.Add(new JsonObject { ["id"] = id, ["enabled"] = true });
+                    }
+                }
+                foreach (var id in existingOrder)
+                {
+                    if (seen.Add(id) && byId.TryGetValue(id, out var node))
+                    {
+                        next.Add(node);
+                    }
+                }
+
+                root["providers"] = next;
+                var dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                var tmp = path + ".tmp";
+                File.WriteAllText(tmp, root.ToJsonString(WriteOptions));
+                File.Move(tmp, path, overwrite: true);
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+    }
+
     public string? SetApiKey(string providerId, string apiKey)
     {
         try
@@ -429,7 +501,7 @@ public sealed class NativeConfigStore
         {
             Provider = "dsh",
             CliName = "dsh",
-            DisplayName = "DeepSeek Harness (dsh)",
+            DisplayName = "DeepSeek Harness",
             ShortDisplayName = "dsh",
             Color = "#4F6DF5",
             DefaultColor = "#4F6DF5",

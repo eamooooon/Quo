@@ -90,7 +90,7 @@ public sealed class DeepSeekApiClient
 
             if (providerId == "deepseek")
             {
-                RecordBalanceDelta(currency, totalBalance);
+                RecordBalanceDelta(AccountSpendKey(account), currency, totalBalance);
             }
 
             var symbol = string.Equals(currency, "CNY", StringComparison.OrdinalIgnoreCase) ? "¥" : "$";
@@ -138,7 +138,9 @@ public sealed class DeepSeekApiClient
         }
     }
 
-    public async Task<CostPayload> FetchCostAsync(CancellationToken ct = default)
+    public async Task<CostPayload> FetchCostAsync(
+        AccountStore.ProviderAccount? account = null,
+        CancellationToken ct = default)
     {
         var platformToken = this.ResolvePlatformToken();
         if (!string.IsNullOrEmpty(platformToken))
@@ -157,7 +159,7 @@ public sealed class DeepSeekApiClient
             }
         }
 
-        return BuildBalanceDeltaCostPayload();
+        return BuildBalanceDeltaCostPayload(AccountSpendKey(account));
     }
 
     private string? ResolvePlatformToken()
@@ -286,15 +288,26 @@ public sealed class DeepSeekApiClient
         };
     }
 
-    // ── Local balance-delta spend tracker (default when no Platform Token) ──
+    // ── Local balance-delta spend tracker (default when no Platform Token, isolated per API key) ──
 
-    private sealed class BalanceSpendFile
+    private sealed class AccountSpendState
     {
-        public int Version { get; set; } = 1;
         public string Currency { get; set; } = "CNY";
         public double? LastBalance { get; set; }
         public Dictionary<string, double> DailySpend { get; set; } = new(StringComparer.Ordinal);
     }
+
+    private sealed class BalanceSpendFile
+    {
+        public int Version { get; set; } = 2;
+        public string? Currency { get; set; }
+        public double? LastBalance { get; set; }
+        public Dictionary<string, double>? DailySpend { get; set; }
+        public Dictionary<string, AccountSpendState> Accounts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string AccountSpendKey(AccountStore.ProviderAccount? account) =>
+        !string.IsNullOrWhiteSpace(account?.Id) ? account!.Id : "default";
 
     private static string SpendCachePath => Path.Combine(AppSettings.Directory, "cache", "deepseek-balance-spend.json");
 
@@ -314,62 +327,109 @@ public sealed class DeepSeekApiClient
         return new BalanceSpendFile();
     }
 
-    private static void RecordBalanceDelta(string currency, double currentBalance)
+    private static void SaveSpendFileUnlocked(BalanceSpendFile file)
     {
+        try
+        {
+            var dir = Path.GetDirectoryName(SpendCachePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var tmp = SpendCachePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(file));
+            File.Move(tmp, SpendCachePath, overwrite: true);
+        }
+        catch
+        {
+        }
+    }
+
+    private static AccountSpendState GetOrCreateStateUnlocked(BalanceSpendFile file, string accountKey)
+    {
+        if (file.Accounts.TryGetValue(accountKey, out var state))
+        {
+            return state;
+        }
+        // Migrate legacy v1 top-level balance state into the first active key.
+        if (file.Version < 2 && (file.LastBalance.HasValue || (file.DailySpend != null && file.DailySpend.Count > 0)))
+        {
+            state = new AccountSpendState
+            {
+                Currency = string.IsNullOrEmpty(file.Currency) ? "CNY" : file.Currency,
+                LastBalance = file.LastBalance,
+                DailySpend = file.DailySpend ?? new Dictionary<string, double>(StringComparer.Ordinal),
+            };
+            file.Version = 2;
+            file.Currency = null;
+            file.LastBalance = null;
+            file.DailySpend = null;
+            file.Accounts[accountKey] = state;
+            return state;
+        }
+        state = new AccountSpendState();
+        file.Accounts[accountKey] = state;
+        return state;
+    }
+
+    public static void RemoveSpendAccount(string accountId)
+    {
+        if (string.IsNullOrWhiteSpace(accountId)) return;
         lock (SpendLock)
         {
             var file = LoadSpendFileUnlocked();
-            var todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            if (!string.Equals(file.Currency, currency, StringComparison.OrdinalIgnoreCase))
+            if (file.Accounts.Remove(accountId))
             {
-                file.Currency = currency;
-                file.LastBalance = currentBalance;
-            }
-            else if (file.LastBalance is { } prev && currentBalance < prev - 0.0001)
-            {
-                var delta = prev - currentBalance;
-                file.DailySpend[todayKey] = file.DailySpend.GetValueOrDefault(todayKey) + delta;
-                file.LastBalance = currentBalance;
-            }
-            else
-            {
-                file.LastBalance = currentBalance;
-            }
-
-            // Prune older than 180 days.
-            var cutoff = DateTime.Now.Date.AddDays(-180).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            foreach (var k in file.DailySpend.Keys.Where(k => string.CompareOrdinal(k, cutoff) < 0).ToList())
-            {
-                file.DailySpend.Remove(k);
-            }
-
-            try
-            {
-                var dir = Path.GetDirectoryName(SpendCachePath);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                var tmp = SpendCachePath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(file));
-                File.Move(tmp, SpendCachePath, overwrite: true);
-            }
-            catch
-            {
+                SaveSpendFileUnlocked(file);
             }
         }
     }
 
-    private static CostPayload BuildBalanceDeltaCostPayload()
+    private static void RecordBalanceDelta(string accountKey, string currency, double currentBalance)
     {
-        BalanceSpendFile file;
         lock (SpendLock)
         {
-            file = LoadSpendFileUnlocked();
+            var file = LoadSpendFileUnlocked();
+            var state = GetOrCreateStateUnlocked(file, accountKey);
+            var todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (!string.Equals(state.Currency, currency, StringComparison.OrdinalIgnoreCase))
+            {
+                state.Currency = currency;
+                state.LastBalance = currentBalance;
+            }
+            else if (state.LastBalance is { } prev && currentBalance < prev - 0.0001)
+            {
+                var delta = prev - currentBalance;
+                state.DailySpend[todayKey] = state.DailySpend.GetValueOrDefault(todayKey) + delta;
+                state.LastBalance = currentBalance;
+            }
+            else
+            {
+                state.LastBalance = currentBalance;
+            }
+
+            // Prune older than 180 days.
+            var cutoff = DateTime.Now.Date.AddDays(-180).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            foreach (var k in state.DailySpend.Keys.Where(k => string.CompareOrdinal(k, cutoff) < 0).ToList())
+            {
+                state.DailySpend.Remove(k);
+            }
+
+            SaveSpendFileUnlocked(file);
+        }
+    }
+
+    private static CostPayload BuildBalanceDeltaCostPayload(string accountKey)
+    {
+        AccountSpendState state;
+        lock (SpendLock)
+        {
+            var file = LoadSpendFileUnlocked();
+            state = GetOrCreateStateUnlocked(file, accountKey);
         }
 
         var today = DateTime.Now.Date;
         var todayKey = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var windowStartKey = today.AddDays(-29).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-        var daily = file.DailySpend
+        var daily = state.DailySpend
             .Where(kv => kv.Value > 0)
             .OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => new CostDailyEntry
@@ -380,7 +440,7 @@ public sealed class DeepSeekApiClient
             })
             .ToList();
 
-        var last30Cost = file.DailySpend
+        var last30Cost = state.DailySpend
             .Where(kv => string.CompareOrdinal(kv.Key, windowStartKey) >= 0)
             .Sum(kv => kv.Value);
 
@@ -389,14 +449,32 @@ public sealed class DeepSeekApiClient
             Provider = "deepseek",
             Source = "balance-delta",
             UpdatedAt = DateTimeOffset.Now,
-            CurrencyCode = file.Currency,
+            CurrencyCode = state.Currency,
             SessionTokens = 0,
-            SessionCostUSD = file.DailySpend.GetValueOrDefault(todayKey),
+            SessionCostUSD = state.DailySpend.GetValueOrDefault(todayKey),
             HistoryDays = 30,
             Last30DaysTokens = 0,
             Last30DaysCostUSD = last30Cost,
             Daily = daily,
         };
+    }
+
+    public static string? ResolveDefaultApiKey(NativeConfigStore configStore)
+    {
+        var fromConfig = configStore.GetApiKey("deepseek");
+        if (!string.IsNullOrEmpty(fromConfig))
+        {
+            return fromConfig;
+        }
+        foreach (var envKey in new[] { "DEEPSEEK_API_KEY", "DEEPSEEK_KEY" })
+        {
+            var val = Environment.GetEnvironmentVariable(envKey);
+            if (val != null)
+            {
+                return NativeHttp.CleanTrim(val);
+            }
+        }
+        return ReadHarnessApiKey();
     }
 
     private string? ResolveApiKey(string providerId)

@@ -368,6 +368,11 @@ public sealed class UsageStore
             if (accountId == null || accountId == this.accounts.GetActiveAccountId(provider))
             {
                 this.ApplyUsagePayload(payload, accountId);
+                if (provider == "deepseek")
+                {
+                    using var cts = new CancellationTokenSource(CostTimeout);
+                    this.Costs["deepseek"] = await this.deepSeekApi.FetchCostAsync(this.accounts.GetActiveAccount("deepseek"), cts.Token);
+                }
                 this.SaveStateSnapshot();
                 this.NotifyChanged();
             }
@@ -398,6 +403,11 @@ public sealed class UsageStore
             Label = string.IsNullOrWhiteSpace(label) ? $"Key {this.accounts.GetAccounts(provider).Count + 1}" : label.Trim(),
             ApiKey = apiKey.Trim(),
         }, makeActive: true);
+        if (this.Entry(provider) is { Enabled: false } entry)
+        {
+            this.configStore.SetProviderEnabled(provider, true);
+            entry.Enabled = true;
+        }
         this.Payloads.Remove(provider);
         this.NotifyChanged();
         _ = this.RefreshSingleProviderAsync(provider);
@@ -425,6 +435,10 @@ public sealed class UsageStore
         {
             return false;
         }
+        if (provider == "deepseek")
+        {
+            DeepSeekApiClient.RemoveSpendAccount(accountId);
+        }
         this.accountPayloads.Remove($"{provider}:{accountId}");
         var nextActive = this.accounts.GetActiveAccountId(provider);
         if (nextActive != null && this.accountPayloads.TryGetValue($"{provider}:{nextActive}", out var cached))
@@ -434,6 +448,17 @@ public sealed class UsageStore
         else
         {
             this.Payloads.Remove(provider);
+        }
+        if (nextActive == null)
+        {
+            if (provider == "deepseek")
+            {
+                this.Costs.Remove("deepseek");
+            }
+            if (this.Entry(provider)?.SupportsAPIKey == true)
+            {
+                this.configStore.SetApiKey(provider, "");
+            }
         }
         this.Errors.Remove(provider);
         this.StaleProviders.Remove(provider);
@@ -505,7 +530,7 @@ public sealed class UsageStore
             if (providers.Any(entry => entry.Provider == "deepseek"))
             {
                 using var cts = new CancellationTokenSource(CostTimeout);
-                var dsCost = await this.deepSeekApi.FetchCostAsync(cts.Token);
+                var dsCost = await this.deepSeekApi.FetchCostAsync(this.accounts.GetActiveAccount("deepseek"), cts.Token);
                 this.Costs["deepseek"] = dsCost;
                 this.NotifyChanged();
             }
@@ -546,6 +571,18 @@ public sealed class UsageStore
     }
 
     /// Returns null on success, otherwise the error message.
+    public string? ReorderProviders(IReadOnlyList<string> orderedIds)
+    {
+        var error = this.configStore.ReorderProviders(orderedIds);
+        if (error != null)
+        {
+            return error;
+        }
+        this.Catalog = this.configStore.BuildCatalog();
+        this.NotifyChanged();
+        return null;
+    }
+
     public Task<string?> SetProviderEnabledAsync(ProviderCatalogEntry entry, bool enabled)
     {
         var error = this.configStore.SetProviderEnabled(entry.Provider, enabled);
