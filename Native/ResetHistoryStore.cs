@@ -16,8 +16,9 @@ public static class ResetHistoryStore
 
     private sealed class HistoryFile
     {
-        public int Version { get; set; } = 1;
+        public int Version { get; set; } = 2;
         public Dictionary<string, List<long>> StartsByKey { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, Dictionary<long, double>> MaxUsedByKey { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     private static HistoryFile? cache;
@@ -75,14 +76,14 @@ public static class ResetHistoryStore
         }
 
         var account = accountKey ?? payload.Account ?? payload.Usage.AccountEmail ?? payload.Usage.Identity?.AccountEmail;
-        var candidates = new List<DateTimeOffset>();
+        var candidates = new List<(DateTimeOffset Start, double? UsedPercent)>();
 
         if (payload.Provider == "codex")
         {
             if (payload.Usage.Secondary?.ResetsAt is { } resetAt)
             {
                 var mins = payload.Usage.Secondary.WindowMinutes is > 0 ? payload.Usage.Secondary.WindowMinutes.Value : 10080;
-                candidates.Add(resetAt.AddMinutes(-mins));
+                candidates.Add((resetAt.AddMinutes(-mins), payload.Usage.Secondary.UsedPercent));
             }
             if (payload.Usage.CodexResetCredits?.Credits is { Count: > 0 } credits)
             {
@@ -90,7 +91,7 @@ public static class ResetHistoryStore
                 {
                     if (c.RedeemedAt is { } redeemed)
                     {
-                        candidates.Add(redeemed);
+                        candidates.Add((redeemed, null));
                     }
                 }
             }
@@ -103,7 +104,7 @@ public static class ResetHistoryStore
             if (weekly?.Window?.ResetsAt is { } resetAt)
             {
                 var mins = weekly.Window.WindowMinutes is > 0 ? weekly.Window.WindowMinutes.Value : 10080;
-                candidates.Add(resetAt.AddMinutes(-mins));
+                candidates.Add((resetAt.AddMinutes(-mins), weekly.Window.UsedPercent));
             }
         }
 
@@ -120,24 +121,47 @@ public static class ResetHistoryStore
             {
                 file.StartsByKey[key] = list = new List<long>();
             }
+            if (!file.MaxUsedByKey.TryGetValue(key, out var usedMap))
+            {
+                file.MaxUsedByKey[key] = usedMap = new Dictionary<long, double>();
+            }
 
             bool changed = false;
-            foreach (var dt in candidates)
+            foreach (var (dt, usedPct) in candidates)
             {
                 var sec = dt.ToUnixTimeSeconds();
                 int idx = list.FindIndex(existing => Math.Abs(existing - sec) <= (long)DedupeWindow.TotalSeconds);
+                long canonicalSec;
                 if (idx >= 0)
                 {
+                    canonicalSec = list[idx];
                     if (Math.Abs(list[idx] - sec) > 60)
                     {
+                        if (usedMap.TryGetValue(canonicalSec, out var oldVal))
+                        {
+                            usedMap.Remove(canonicalSec);
+                            usedMap[sec] = oldVal;
+                        }
                         list[idx] = sec;
+                        canonicalSec = sec;
                         changed = true;
                     }
                 }
                 else
                 {
                     list.Add(sec);
+                    canonicalSec = sec;
                     changed = true;
+                }
+
+                if (usedPct.HasValue)
+                {
+                    var clamped = Math.Clamp(usedPct.Value, 0, 100);
+                    if (!usedMap.TryGetValue(canonicalSec, out var prev) || clamped > prev + 0.05)
+                    {
+                        usedMap[canonicalSec] = clamped;
+                        changed = true;
+                    }
                 }
             }
 
@@ -151,14 +175,14 @@ public static class ResetHistoryStore
                 SaveUnlocked(file);
             }
 
-            if (payload.Provider == "codex" && list.Count < 2)
+            if (payload.Provider == "codex" && (list.Count < 2 || usedMap.Count < list.Count))
             {
-                SeedCodexFromRecentLogsUnlocked(file, key, list);
+                SeedCodexFromRecentLogsUnlocked(file, key, list, usedMap);
             }
         }
     }
 
-    private static void SeedCodexFromRecentLogsUnlocked(HistoryFile file, string key, List<long> list)
+    private static void SeedCodexFromRecentLogsUnlocked(HistoryFile file, string key, List<long> list, Dictionary<long, double> usedMap)
     {
         try
         {
@@ -180,7 +204,7 @@ public static class ResetHistoryStore
                 .Take(25)
                 .ToList();
 
-            var foundStarts = new List<long>();
+            var foundEntries = new List<(long StartSec, double? UsedPct)>();
             foreach (var fi in recentFiles)
             {
                 try
@@ -205,9 +229,10 @@ public static class ResetHistoryStore
                             {
                                 var resetsAt = NativeHttp.ReadInt64(sec, "resets_at");
                                 var winMin = NativeHttp.ReadInt64(sec, "window_minutes") ?? 10080;
+                                var usedPct = NativeHttp.ReadDouble(sec, "used_percent");
                                 if (resetsAt is > 0 && winMin > 0)
                                 {
-                                    foundStarts.Add(resetsAt.Value - winMin * 60);
+                                    foundEntries.Add((resetsAt.Value - winMin * 60, usedPct));
                                 }
                             }
                         }
@@ -222,13 +247,28 @@ public static class ResetHistoryStore
             }
 
             bool changed = false;
-            foreach (var sec in foundStarts)
+            foreach (var (sec, usedPct) in foundEntries)
             {
                 int idx = list.FindIndex(existing => Math.Abs(existing - sec) <= (long)DedupeWindow.TotalSeconds);
+                long canonicalSec;
                 if (idx < 0)
                 {
                     list.Add(sec);
+                    canonicalSec = sec;
                     changed = true;
+                }
+                else
+                {
+                    canonicalSec = list[idx];
+                }
+                if (usedPct.HasValue)
+                {
+                    var clamped = Math.Clamp(usedPct.Value, 0, 100);
+                    if (!usedMap.TryGetValue(canonicalSec, out var prev) || clamped > prev + 0.05)
+                    {
+                        usedMap[canonicalSec] = clamped;
+                        changed = true;
+                    }
                 }
             }
             if (changed)
@@ -243,6 +283,33 @@ public static class ResetHistoryStore
         }
         catch
         {
+        }
+    }
+
+    public static double? GetCycleMaxUsedPercent(string provider, string? account, DateTimeOffset cycleStart)
+    {
+        lock (FileLock)
+        {
+            var file = LoadUnlocked();
+            var key = MakeKey(provider, account);
+            if (!file.MaxUsedByKey.TryGetValue(key, out var usedMap) || usedMap.Count == 0)
+            {
+                return null;
+            }
+            var target = cycleStart.ToUnixTimeSeconds();
+            var tol = (long)DedupeWindow.TotalSeconds;
+            double? best = null;
+            long bestDist = long.MaxValue;
+            foreach (var (sec, pct) in usedMap)
+            {
+                var dist = Math.Abs(sec - target);
+                if (dist <= tol && dist < bestDist)
+                {
+                    bestDist = dist;
+                    best = pct;
+                }
+            }
+            return best;
         }
     }
 

@@ -264,6 +264,7 @@ public sealed class DeepSeekApiClient
         var costBiz = UnwrapBizData(costDoc);
 
         var dayTokens = new Dictionary<string, long>(StringComparer.Ordinal);
+        var dayCacheRead = new Dictionary<string, long>(StringComparer.Ordinal);
         var dayCosts = new Dictionary<string, double>(StringComparer.Ordinal);
         var dayModels = new Dictionary<string, Dictionary<string, (long Tokens, double Cost)>>(StringComparer.Ordinal);
         var perKey = new Dictionary<string, (
@@ -272,6 +273,7 @@ public sealed class DeepSeekApiClient
             string? SensitiveId,
             bool IsHarness,
             Dictionary<string, long> DayTokens,
+            Dictionary<string, long> DayCacheRead,
             Dictionary<string, double> DayCosts,
             Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> DayModels)>(StringComparer.OrdinalIgnoreCase);
         string currency = "CNY";
@@ -293,7 +295,7 @@ public sealed class DeepSeekApiClient
             return ("default", "Default", null, false);
         }
 
-        (string KeyId, string KeyName, string? SensitiveId, bool IsHarness, Dictionary<string, long> DayTokens, Dictionary<string, double> DayCosts, Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> DayModels) GetOrAddKey((string KeyId, string KeyName, string? SensitiveId, bool IsHarness) meta)
+        (string KeyId, string KeyName, string? SensitiveId, bool IsHarness, Dictionary<string, long> DayTokens, Dictionary<string, long> DayCacheRead, Dictionary<string, double> DayCosts, Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> DayModels) GetOrAddKey((string KeyId, string KeyName, string? SensitiveId, bool IsHarness) meta)
         {
             if (!perKey.TryGetValue(meta.KeyId, out var acc))
             {
@@ -302,6 +304,7 @@ public sealed class DeepSeekApiClient
                     meta.KeyName,
                     meta.SensitiveId,
                     meta.IsHarness,
+                    new Dictionary<string, long>(StringComparer.Ordinal),
                     new Dictionary<string, long>(StringComparer.Ordinal),
                     new Dictionary<string, double>(StringComparer.Ordinal),
                     new Dictionary<string, Dictionary<string, (long, double)>>(StringComparer.Ordinal));
@@ -343,15 +346,18 @@ public sealed class DeepSeekApiClient
                     var date = BucketDayKey(bucket);
                     if (date == null) continue;
                     long tokens = 0;
+                    long cacheHit = 0;
                     if (bucket.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
                     {
+                        cacheHit = NativeHttp.ReadInt64(u, "PROMPT_CACHE_HIT_TOKEN") ?? 0;
                         tokens += NativeHttp.ReadInt64(u, "PROMPT_CACHE_MISS_TOKEN") ?? 0;
-                        tokens += NativeHttp.ReadInt64(u, "PROMPT_CACHE_HIT_TOKEN") ?? 0;
+                        tokens += cacheHit;
                         tokens += NativeHttp.ReadInt64(u, "RESPONSE_TOKEN") ?? 0;
                     }
                     if (tokens <= 0) continue;
 
                     dayTokens[date] = dayTokens.GetValueOrDefault(date) + tokens;
+                    if (cacheHit > 0) dayCacheRead[date] = dayCacheRead.GetValueOrDefault(date) + cacheHit;
                     if (!dayModels.TryGetValue(date, out var dm))
                     {
                         dayModels[date] = dm = new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase);
@@ -360,6 +366,7 @@ public sealed class DeepSeekApiClient
                     dm[model] = (mAcc.Tokens + tokens, mAcc.Cost);
 
                     keyAcc.DayTokens[date] = keyAcc.DayTokens.GetValueOrDefault(date) + tokens;
+                    if (cacheHit > 0) keyAcc.DayCacheRead[date] = keyAcc.DayCacheRead.GetValueOrDefault(date) + cacheHit;
                     if (!keyAcc.DayModels.TryGetValue(date, out var kdm))
                     {
                         keyAcc.DayModels[date] = kdm = new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase);
@@ -424,6 +431,7 @@ public sealed class DeepSeekApiClient
 
         static List<CostDailyEntry> BuildDailyList(
             Dictionary<string, long> tokensByDay,
+            Dictionary<string, long> cacheReadByDay,
             Dictionary<string, double> costsByDay,
             Dictionary<string, Dictionary<string, (long Tokens, double Cost)>> modelsByDay)
         {
@@ -446,9 +454,11 @@ public sealed class DeepSeekApiClient
                         .ToList();
                     modelsUsed = breakdowns.Select(b => b.ModelName).ToList();
                 }
+                var cacheRead = cacheReadByDay.GetValueOrDefault(d);
                 return new CostDailyEntry
                 {
                     Date = d,
+                    CacheReadTokens = cacheRead > 0 ? cacheRead : null,
                     TotalTokens = tokensByDay.GetValueOrDefault(d),
                     TotalCost = costsByDay.GetValueOrDefault(d),
                     ModelsUsed = modelsUsed,
@@ -458,7 +468,7 @@ public sealed class DeepSeekApiClient
         }
 
         var todayKey = todayLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var daily = BuildDailyList(dayTokens, dayCosts, dayModels);
+        var daily = BuildDailyList(dayTokens, dayCacheRead, dayCosts, dayModels);
         var keyBreakdowns = perKey.Values
             .Select(k => new CostKeyBreakdown
             {
@@ -470,7 +480,7 @@ public sealed class DeepSeekApiClient
                 TodayCost = k.DayCosts.GetValueOrDefault(todayKey),
                 TotalTokens = k.DayTokens.Values.Sum(),
                 TotalCost = k.DayCosts.Values.Sum(),
-                Daily = BuildDailyList(k.DayTokens, k.DayCosts, k.DayModels),
+                Daily = BuildDailyList(k.DayTokens, k.DayCacheRead, k.DayCosts, k.DayModels),
             })
             .OrderByDescending(k => k.TotalCost)
             .ThenByDescending(k => k.TotalTokens)

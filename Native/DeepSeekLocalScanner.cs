@@ -250,29 +250,40 @@ public sealed class DeepSeekLocalScanner
                 if (daySessions.Count > 0)
                 {
                     var totalLocalTokens = daySessions.Sum(x => Math.Max(1L, x.Day!.Tokens));
+                    var totalLocalCache = daySessions.Sum(x => x.Day!.CachedInputTokens ?? 0L);
+                    var deltaCache = Math.Max(0L, (off.CacheReadTokens ?? 0L) - totalLocalCache);
                     long remainingTokens = deltaTokens;
+                    long remainingCache = deltaCache;
                     double remainingCost = deltaCost;
                     for (var i = 0; i < daySessions.Count; i++)
                     {
                         var item = daySessions[i];
                         var day = item.Day!;
                         long addTokens;
+                        long addCache;
                         double addCost;
                         if (i == daySessions.Count - 1)
                         {
                             addTokens = remainingTokens;
+                            addCache = remainingCache;
                             addCost = remainingCost;
                         }
                         else
                         {
                             var ratio = Math.Max(1L, day.Tokens) / (double)totalLocalTokens;
                             addTokens = (long)Math.Round(deltaTokens * ratio);
+                            addCache = (long)Math.Round(deltaCache * ratio);
                             addCost = deltaCost * ratio;
                             remainingTokens -= addTokens;
+                            remainingCache -= addCache;
                             remainingCost -= addCost;
                         }
 
                         day.Tokens += addTokens;
+                        if (addCache > 0)
+                        {
+                            day.CachedInputTokens = (day.CachedInputTokens ?? 0) + addCache;
+                        }
                         day.CostUSD = (day.CostUSD ?? 0) + addCost;
                         if (day.Models is { Count: > 0 })
                         {

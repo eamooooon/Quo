@@ -758,12 +758,13 @@ public static class CardModelBuilder
         if (input.Entry.Provider == "deepseek" && cost.KeyBreakdowns is { Count: > 0 } dsKeys)
         {
             scope = string.IsNullOrWhiteSpace(input.SelectedDeepSeekKeyId) ? "all" : input.SelectedDeepSeekKeyId;
-            var opts = new List<(string Key, string Label)> { ("all", L("windows_scope_all")) };
+            var opts = new List<(string Key, string Label)>();
             foreach (var k in dsKeys)
             {
                 var shortName = k.KeyName.Length > 10 ? k.KeyName[..9] + "…" : k.KeyName;
                 opts.Add((k.KeyId, shortName));
             }
+            opts.Add(("all", L("windows_scope_all")));
             scopeOptions = opts;
         }
         else if (UsageStore.HasSessionHistory(input.Entry.Provider) && input.LocalDaily != null)
@@ -791,7 +792,7 @@ public static class CardModelBuilder
         {
             return;
         }
-        var resetAt = ResolveWeeklyResetAt(input.Entry.Provider, input.Payload?.Usage);
+        var (resetAt, currentUsedPct) = ResolveWeeklyWindow(input.Entry.Provider, input.Payload?.Usage);
         if (!resetAt.HasValue)
         {
             return;
@@ -887,37 +888,50 @@ public static class CardModelBuilder
             }
         }
 
-        string FormatCycleValue(long tokens, double cost, bool hasCost)
+        string FormatCycleValue(long tokens, double cost, bool hasCost, double? usedPct)
         {
             if (tokens <= 0 && !hasCost)
             {
                 return "—";
             }
-            var tok = UsageFormatter.TokenCountString(tokens);
-            return hasCost ? $"{tok} · {money(cost)}" : tok;
+            var parts = new List<string> { UsageFormatter.TokenCountString(tokens) };
+            if (hasCost)
+            {
+                parts.Add(money(cost));
+            }
+            if (usedPct.HasValue)
+            {
+                var rounded = (int)Math.Round(Math.Clamp(usedPct.Value, 0, 100), MidpointRounding.AwayFromZero);
+                parts.Add($"{rounded}%");
+            }
+            return string.Join(" · ", parts);
         }
 
         string RangeTag(DateTime start, DateTime end) => $"{start.Month}.{start.Day}–{end.Month}.{end.Day}";
+        var prevUsedPct = prevObserved.HasValue
+            ? CodexBar.Windows.Native.ResetHistoryStore.GetCycleMaxUsedPercent(input.Entry.Provider, accountKey, prevObserved.Value)
+            : CodexBar.Windows.Native.ResetHistoryStore.GetCycleMaxUsedPercent(
+                input.Entry.Provider, accountKey, new DateTimeOffset(prevStart, TimeZoneInfo.Local.GetUtcOffset(prevStart)));
 
         kpis.Add(new(
             $"{L("windows_cycle_current")} {RangeTag(currentStart, cycleEndHour)}",
-            FormatCycleValue(curTokens, curCost, curHasCost),
+            FormatCycleValue(curTokens, curCost, curHasCost, currentUsedPct),
             true));
         kpis.Add(new(
             $"{L("windows_cycle_previous")} {RangeTag(prevStart, currentStart)}",
-            FormatCycleValue(prevTokens, prevCost, prevHasCost),
+            FormatCycleValue(prevTokens, prevCost, prevHasCost, prevUsedPct),
             false));
     }
 
-    private static DateTimeOffset? ResolveWeeklyResetAt(string provider, UsageSnapshot? usage)
+    private static (DateTimeOffset? ResetsAt, double? UsedPercent) ResolveWeeklyWindow(string provider, UsageSnapshot? usage)
     {
         if (usage == null)
         {
-            return null;
+            return (null, null);
         }
         if (provider == "codex")
         {
-            return usage.Secondary?.ResetsAt;
+            return (usage.Secondary?.ResetsAt, usage.Secondary?.UsedPercent);
         }
         if (provider == "antigravity" && usage.ExtraRateWindows is { Count: > 0 } extras)
         {
@@ -925,17 +939,17 @@ public static class CardModelBuilder
                 e.Window?.ResetsAt != null
                 && e.Window.WindowMinutes is >= 7200
                 && e.Title.Contains("gemini", StringComparison.OrdinalIgnoreCase));
-            if (geminiWeekly?.Window?.ResetsAt is { } gReset)
+            if (geminiWeekly?.Window is { ResetsAt: not null } gw)
             {
-                return gReset;
+                return (gw.ResetsAt, gw.UsedPercent);
             }
             var anyWeekly = extras.FirstOrDefault(e => e.Window?.ResetsAt != null && e.Window.WindowMinutes is >= 7200);
-            if (anyWeekly?.Window?.ResetsAt is { } anyReset)
+            if (anyWeekly?.Window is { ResetsAt: not null } aw)
             {
-                return anyReset;
+                return (aw.ResetsAt, aw.UsedPercent);
             }
         }
-        return null;
+        return (null, null);
     }
 
     /// Port of `UsageMenuCardView.Model.tokenUsageSection` (MenuCardView+Costs.swift).
