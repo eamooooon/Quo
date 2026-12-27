@@ -94,8 +94,10 @@ public sealed class InlineDashboardModel
     public List<Kpi> Kpis { get; init; } = new();
     /// Daily tokens for the contribution grid, oldest first, ending today.
     public List<ActivityDay> Activity { get; init; } = new();
-    /// Codex only: the selected usage scope ("current" / "all"), shown as a toggle above the KPIs.
+    /// Selected usage scope ("current" / "all", or DeepSeek key id), shown as a toggle above the KPIs.
     public string? Scope { get; init; }
+    /// Optional custom scope options (used by DeepSeek per-API-key switcher); defaults to Current / All when null.
+    public IReadOnlyList<(string Key, string Label)>? ScopeOptions { get; init; }
     public List<string> DetailLines { get; init; } = new();
     public string? CurrencyCode { get; init; }
 }

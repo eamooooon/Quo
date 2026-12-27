@@ -445,11 +445,6 @@ public sealed class MenuWindow : Window
             {
                 this.content.Children.Add(this.BuildAccountSwitcher(palette, current.Provider, providerAccounts, store.ActiveAccountId(current.Provider)));
             }
-            if (current.Provider == "deepseek"
-                && store.Cost("deepseek")?.KeyBreakdowns is { Count: > 0 } dsKeys)
-            {
-                this.content.Children.Add(this.BuildDeepSeekKeySwitcher(palette, dsKeys, store.SelectedDeepSeekKeyId));
-            }
             FrameworkElement? card = null;
             var entry = current;
             card = CardView.Build(this.controller.BuildCard(current, palette), palette,
@@ -457,7 +452,14 @@ public sealed class MenuWindow : Window
                 changeUsageScope: scope =>
                 {
                     this.CloseSubmenu();
-                    this.controller.Store.SetCodexUsageScope(scope);
+                    if (entry.Provider == "deepseek")
+                    {
+                        this.controller.Store.SelectDeepSeekKey(scope);
+                    }
+                    else
+                    {
+                        this.controller.Store.SetCodexUsageScope(scope);
+                    }
                 },
                 onActivityGridCreated: grid => this.activeActivityGrid = grid);
             this.content.Children.Add(card);
@@ -469,81 +471,6 @@ public sealed class MenuWindow : Window
             this.content.Children.Add(MenuElements.Separator(palette));
         }
         this.AddMetaSection(palette, current);
-    }
-
-    /// Segmented pill switcher for DeepSeek platform API keys (All + each key from by_api_key).
-    private FrameworkElement BuildDeepSeekKeySwitcher(
-        Palette palette,
-        IReadOnlyList<CostKeyBreakdown> keys,
-        string selectedKeyId)
-    {
-        var selectedBg = palette.IsDark
-            ? Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)
-            : Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF);
-        var selectedBorder = palette.IsDark
-            ? Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)
-            : Color.FromArgb(0x1A, 0x00, 0x00, 0x00);
-
-        var items = new List<(string Id, string Label, string Tip)> { ("all", L("windows_scope_all"), L("windows_scope_all")) };
-        foreach (var k in keys)
-        {
-            var shortName = k.KeyName.Length > 12 ? k.KeyName[..11] + "…" : k.KeyName;
-            var tip = !string.IsNullOrEmpty(k.SensitiveId) ? $"{k.KeyName} ({k.SensitiveId})" : k.KeyName;
-            items.Add((k.KeyId, shortName, tip));
-        }
-
-        var grid = new UniformGrid { Rows = 1, Columns = items.Count };
-        foreach (var item in items)
-        {
-            var selected = string.Equals(item.Id, selectedKeyId, StringComparison.OrdinalIgnoreCase);
-            var text = MenuElements.Text(
-                item.Label,
-                Typography.Caption - 1,
-                selected ? palette.Primary : palette.Secondary,
-                FontWeights.Normal);
-            text.HorizontalAlignment = HorizontalAlignment.Center;
-            text.VerticalAlignment = VerticalAlignment.Center;
-            text.TextTrimming = TextTrimming.CharacterEllipsis;
-
-            var segment = new Border
-            {
-                Height = 24,
-                Padding = new Thickness(8, 0, 8, 0),
-                CornerRadius = new CornerRadius(5),
-                Background = selected ? Palette.Brush(selectedBg) : Brushes.Transparent,
-                BorderBrush = selected ? Palette.Brush(selectedBorder) : Brushes.Transparent,
-                BorderThickness = new Thickness(1),
-                Child = text,
-                Cursor = Cursors.Hand,
-                ToolTip = item.Tip,
-            };
-            if (!selected)
-            {
-                var targetId = item.Id;
-                segment.MouseEnter += (_, _) => segment.Background = Palette.Brush(palette.NavHoverBackground);
-                segment.MouseLeave += (_, _) => segment.Background = Brushes.Transparent;
-                segment.MouseLeftButtonUp += (_, args) =>
-                {
-                    args.Handled = true;
-                    this.CloseSubmenu();
-                    this.controller.Store.SelectDeepSeekKey(targetId);
-                };
-            }
-            grid.Children.Add(segment);
-        }
-
-        return new Border
-        {
-            Margin = new Thickness(10, 8, 10, 2),
-            CornerRadius = new CornerRadius(7),
-            Background = Palette.Brush(palette.IsDark
-                ? Color.FromArgb(0x26, 0x00, 0x00, 0x00)
-                : Color.FromArgb(0x0A, 0x00, 0x00, 0x00)),
-            BorderBrush = Palette.Brush(palette.CardBorder),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(2),
-            Child = grid,
-        };
     }
 
     /// Segmented pill switcher matching the Usage Scope pill when a provider has multiple accounts.

@@ -28,7 +28,7 @@ public static class InlineDashboardView
         var root = new StackPanel();
         if (model.Scope != null && changeScope != null)
         {
-            root.Children.Add(ScopeToggle(model.Scope, palette, changeScope));
+            root.Children.Add(ScopeToggle(model.Scope, model.ScopeOptions, palette, changeScope));
         }
         var grid = new UniformGrid { Columns = 2 };
         foreach (var kpi in model.Kpis)
@@ -60,8 +60,12 @@ public static class InlineDashboardView
         return root;
     }
 
-    /// "Usage scope" with a Current account / All Win11 Fluent segmented pill matching the top provider switcher.
-    private static FrameworkElement ScopeToggle(string scope, Palette palette, Action<string> changeScope)
+    /// "Usage scope" with a Win11 Fluent segmented pill matching the top provider switcher.
+    private static FrameworkElement ScopeToggle(
+        string scope,
+        IReadOnlyList<(string Key, string Label)>? customOptions,
+        Palette palette,
+        Action<string> changeScope)
     {
         var row = new Grid { Margin = new Thickness(0, 0, 0, 10) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -77,10 +81,16 @@ public static class InlineDashboardView
             ? Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)
             : Color.FromArgb(0x1A, 0x00, 0x00, 0x00);
 
-        var segments = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var (key, title) in new[] { (CodexBar.Windows.Data.CodexHistoryScope.Current, L("windows_scope_current")), (CodexBar.Windows.Data.CodexHistoryScope.All, L("windows_scope_all")) })
+        var options = customOptions ?? new (string Key, string Label)[]
         {
-            var selected = scope == key;
+            (CodexBar.Windows.Data.CodexHistoryScope.Current, L("windows_scope_current")),
+            (CodexBar.Windows.Data.CodexHistoryScope.All, L("windows_scope_all")),
+        };
+
+        var segments = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (key, title) in options)
+        {
+            var selected = string.Equals(scope, key, StringComparison.OrdinalIgnoreCase);
             var text = MenuElements.Text(
                 title,
                 Typography.Caption - 1,

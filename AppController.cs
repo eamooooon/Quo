@@ -508,7 +508,8 @@ public sealed class AppController : IDisposable
         this.Settings,
         palette.Primary,
         DateTimeOffset.Now,
-        this.Store.LocalUsageFor(entry.Provider)?.Daily));
+        this.Store.LocalUsageFor(entry.Provider)?.Daily,
+        this.Store.SelectedDeepSeekKeyId));
 
     // MARK: - Actions
 

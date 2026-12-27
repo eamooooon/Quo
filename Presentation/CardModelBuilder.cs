@@ -23,7 +23,8 @@ public static class CardModelBuilder
         AppSettings Settings,
         Color LabelColor,
         DateTimeOffset Now,
-        IReadOnlyList<LocalUsageDay>? LocalDaily = null);
+        IReadOnlyList<LocalUsageDay>? LocalDaily = null,
+        string? SelectedDeepSeekKeyId = null);
 
     private const string AntigravityQuotaSummaryPrefix = "antigravity-quota-summary-";
 
@@ -752,13 +753,31 @@ public static class CardModelBuilder
         {
             details.Add(note);
         }
+        string? scope = null;
+        IReadOnlyList<(string Key, string Label)>? scopeOptions = null;
+        if (input.Entry.Provider == "deepseek" && cost.KeyBreakdowns is { Count: > 0 } dsKeys)
+        {
+            scope = string.IsNullOrWhiteSpace(input.SelectedDeepSeekKeyId) ? "all" : input.SelectedDeepSeekKeyId;
+            var opts = new List<(string Key, string Label)> { ("all", L("windows_scope_all")) };
+            foreach (var k in dsKeys)
+            {
+                var shortName = k.KeyName.Length > 10 ? k.KeyName[..9] + "…" : k.KeyName;
+                opts.Add((k.KeyId, shortName));
+            }
+            scopeOptions = opts;
+        }
+        else if (UsageStore.HasSessionHistory(input.Entry.Provider) && input.LocalDaily != null)
+        {
+            scope = input.Settings.CodexUsageScope;
+        }
         return new InlineDashboardModel
         {
             Kpis = kpis,
             Activity = ActivityDays(cost, input.LocalDaily, input.Now),
             DetailLines = details,
             CurrencyCode = currency,
-            Scope = UsageStore.HasSessionHistory(input.Entry.Provider) && input.LocalDaily != null ? input.Settings.CodexUsageScope : null,
+            Scope = scope,
+            ScopeOptions = scopeOptions,
         };
     }
 
