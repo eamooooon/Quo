@@ -1032,6 +1032,50 @@ public sealed class SettingsWindow : Window
             this.Save();
             this.ShowPane();
         }, enabled: this.S.QuotaWarningNotificationsEnabled);
+
+        // Global amount alert for balance-based API providers (DeepSeek / dsh).
+        var globalAmountRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var gBalLabel = MenuElements.Text(L("windows_alert_low_balance"), Typography.Footnote, this.palette.Secondary);
+        gBalLabel.VerticalAlignment = VerticalAlignment.Center;
+        gBalLabel.Margin = new Thickness(0, 0, 4, 0);
+        var gBalBox = new TextBox
+        {
+            Width = 56,
+            Text = this.S.GlobalLowBalanceThreshold is > 0 ? this.S.GlobalLowBalanceThreshold.Value.ToString("0.##") : "",
+            VerticalContentAlignment = VerticalAlignment.Center,
+            IsEnabled = this.S.QuotaWarningNotificationsEnabled,
+        };
+        var gSpendLabel = MenuElements.Text(L("windows_alert_daily_spend"), Typography.Footnote, this.palette.Secondary);
+        gSpendLabel.VerticalAlignment = VerticalAlignment.Center;
+        gSpendLabel.Margin = new Thickness(10, 0, 4, 0);
+        var gSpendBox = new TextBox
+        {
+            Width = 56,
+            Text = this.S.GlobalDailySpendThreshold is > 0 ? this.S.GlobalDailySpendThreshold.Value.ToString("0.##") : "",
+            VerticalContentAlignment = VerticalAlignment.Center,
+            IsEnabled = this.S.QuotaWarningNotificationsEnabled,
+        };
+        var gSaveBtn = new Button
+        {
+            Content = L("windows_api_key_save"),
+            Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(8, 0, 0, 0),
+            IsEnabled = this.S.QuotaWarningNotificationsEnabled,
+        };
+        gSaveBtn.Click += (_, _) =>
+        {
+            this.S.GlobalLowBalanceThreshold = double.TryParse(gBalBox.Text.Trim(), out var b) && b > 0 ? b : null;
+            this.S.GlobalDailySpendThreshold = double.TryParse(gSpendBox.Text.Trim(), out var s) && s > 0 ? s : null;
+            this.Save();
+            this.ShowPane();
+        };
+        globalAmountRow.Children.Add(gBalLabel);
+        globalAmountRow.Children.Add(gBalBox);
+        globalAmountRow.Children.Add(gSpendLabel);
+        globalAmountRow.Children.Add(gSpendBox);
+        globalAmountRow.Children.Add(gSaveBtn);
+        alerts.Row(L("windows_alert_amount_global_title"), L("windows_alert_amount_global_subtitle"), globalAmountRow, enabled: this.S.QuotaWarningNotificationsEnabled);
+
         alerts.Button(
             L("windows_test_notification_title"),
             L("windows_test_notification_subtitle"),
@@ -1057,21 +1101,21 @@ public sealed class SettingsWindow : Window
 
         if (entry.BalanceOnly)
         {
-            var enabledSwitch = ov.Mode != "off";
             var modeCombo = new ComboBox
             {
-                MinWidth = 84,
+                MinWidth = 96,
                 FontFamily = Typography.Family,
                 FontSize = Typography.Body,
                 IsEnabled = this.S.QuotaWarningNotificationsEnabled,
             };
             var modes = new[]
             {
+                ("global", L("windows_alert_mode_global")),
                 ("custom", L("windows_alert_mode_custom")),
                 ("off", L("windows_alert_mode_off")),
             };
             foreach (var (_, label) in modes) modeCombo.Items.Add(label);
-            modeCombo.SelectedIndex = ov.Mode == "off" ? 1 : 0;
+            modeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(modes, item => item.Item1 == ov.Mode));
             modeCombo.SelectionChanged += (_, _) =>
             {
                 if (modeCombo.SelectedIndex < 0) return;
@@ -1081,7 +1125,7 @@ public sealed class SettingsWindow : Window
             };
             controls.Children.Add(modeCombo);
 
-            if (enabledSwitch)
+            if (ov.Mode == "custom")
             {
                 var balLabel = MenuElements.Text(L("windows_alert_low_balance"), Typography.Footnote, this.palette.Secondary);
                 balLabel.VerticalAlignment = VerticalAlignment.Center;
@@ -1125,18 +1169,20 @@ public sealed class SettingsWindow : Window
                 controls.Children.Add(saveBtn);
             }
 
-            string balSub;
-            if (ov.Mode == "off")
-            {
-                balSub = L("windows_alert_mode_off");
-            }
-            else
+            static string AmountSummary(double? lowBal, double? dailySpend)
             {
                 var parts = new List<string>();
-                if (ov.LowBalanceThreshold is > 0) parts.Add($"{L("windows_alert_low_balance")} ¥{ov.LowBalanceThreshold.Value:0.##}");
-                if (ov.DailySpendThreshold is > 0) parts.Add($"{L("windows_alert_daily_spend")} ¥{ov.DailySpendThreshold.Value:0.##}");
-                balSub = parts.Count > 0 ? string.Join(" · ", parts) : L("windows_alert_amount_unset");
+                if (lowBal is > 0) parts.Add($"{L("windows_alert_low_balance")} ¥{lowBal.Value:0.##}");
+                if (dailySpend is > 0) parts.Add($"{L("windows_alert_daily_spend")} ¥{dailySpend.Value:0.##}");
+                return parts.Count > 0 ? string.Join(" · ", parts) : L("windows_alert_amount_unset");
             }
+
+            var balSub = ov.Mode switch
+            {
+                "off" => L("windows_alert_mode_off"),
+                "custom" => AmountSummary(ov.LowBalanceThreshold, ov.DailySpendThreshold),
+                _ => $"{L("windows_alert_mode_global")} ({AmountSummary(this.S.GlobalLowBalanceThreshold, this.S.GlobalDailySpendThreshold)})",
+            };
             section.Row(rowTitle, balSub, controls, enabled: this.S.QuotaWarningNotificationsEnabled);
             return;
         }

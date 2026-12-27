@@ -231,8 +231,9 @@ public sealed class AppController : IDisposable
 
     private void CheckBalanceAndSpendWarnings(ProviderCatalogEntry entry, UsageSnapshot usage)
     {
-        var ov = this.Settings.GetProviderQuotaWarning(entry.Provider);
-        if (ov.Mode == "off")
+        var minBalOpt = this.Settings.EffectiveLowBalanceThreshold(entry.Provider);
+        var maxSpendOpt = this.Settings.EffectiveDailySpendThreshold(entry.Provider);
+        if (minBalOpt == null && maxSpendOpt == null)
         {
             this.alertedAmountKeys.Remove($"{entry.Provider}:balance");
             this.alertedAmountKeys.Remove($"{entry.Provider}:spend");
@@ -243,7 +244,7 @@ public sealed class AppController : IDisposable
         var currency = cost?.CurrencyCode ?? "CNY";
 
         // 1. Low balance alert
-        if (ov.LowBalanceThreshold is { } minBal && minBal > 0
+        if (minBalOpt is { } minBal && minBal > 0
             && TryExtractBalanceAmount(usage.Primary?.ResetDescription, out var currentBal))
         {
             var balKey = $"{entry.Provider}:balance";
@@ -269,7 +270,7 @@ public sealed class AppController : IDisposable
         }
 
         // 2. Daily spend alert
-        if (ov.DailySpendThreshold is { } maxSpend && maxSpend > 0
+        if (maxSpendOpt is { } maxSpend && maxSpend > 0
             && cost?.SessionCostUSD is { } todaySpend)
         {
             var spendKey = $"{entry.Provider}:spend";

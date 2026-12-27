@@ -211,6 +211,11 @@ internal static class WindowsStrings
         ["windows_alert_low_balance"] = ("Balance ≤", "余额低于", "餘額低於"),
         ["windows_alert_daily_spend"] = ("Daily spend ≥", "今日消费 ≥", "今日消費 ≥"),
         ["windows_alert_amount_unset"] = ("Not set", "未设置", "未設定"),
+        ["windows_alert_amount_global_title"] = ("Amount alert (API / balance)", "金额预警（API / 余额制）", "金額預警（API / 餘額制）"),
+        ["windows_alert_amount_global_subtitle"] = (
+            "Applies to balance-based providers (e.g. DeepSeek) when balance drops below or daily spend reaches the limit.",
+            "自动应用于 DeepSeek 等余额制提供商：余额低于或今日消费达到阈值时提醒。",
+            "自動套用於 DeepSeek 等餘額制提供商：餘額低於或今日消費達到門檻時提醒。"),
         ["windows_balance_alert_title"] = ("%@ low balance", "%@ 余额不足提醒", "%@ 餘額不足提醒"),
         ["windows_balance_alert_body"] = ("Balance %@ has dropped below %@.", "当前余额 %@，已低于预警金额 %@。", "目前餘額 %@，已低於預警金額 %@。"),
         ["windows_spend_alert_title"] = ("%@ daily spend alert", "%@ 今日消费提醒", "%@ 今日消費提醒"),

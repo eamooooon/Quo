@@ -89,6 +89,9 @@ public sealed class AppSettings
     public List<int> QuotaWarningThresholds { get; set; } = new() { 50, 20 };
     /// Weekly remaining-percent thresholds (null = mirror QuotaWarningThresholds for backward compatibility, empty = off).
     public List<int>? WeeklyQuotaWarningThresholds { get; set; }
+    /// Global balance/spend alert thresholds for balance-based API providers (e.g. DeepSeek, dsh).
+    public double? GlobalLowBalanceThreshold { get; set; }
+    public double? GlobalDailySpendThreshold { get; set; }
     public Dictionary<string, ProviderQuotaWarningOverride> ProviderQuotaWarnings { get; set; } = new();
 
     public List<int> EffectiveGlobalWeeklyThresholds() =>
@@ -153,6 +156,34 @@ public sealed class AppSettings
         }
         var globalSrc = isWeekly ? this.EffectiveGlobalWeeklyThresholds() : this.QuotaWarningThresholds;
         return globalSrc.Where(t => t > 0 && t < 100).Distinct().OrderBy(t => t).ToList();
+    }
+
+    public double? EffectiveLowBalanceThreshold(string provider)
+    {
+        if (!this.QuotaWarningNotificationsEnabled)
+        {
+            return null;
+        }
+        if (this.ProviderQuotaWarnings.TryGetValue(provider, out var ov))
+        {
+            if (ov.Mode == "off") return null;
+            if (ov.Mode == "custom") return ov.LowBalanceThreshold is > 0 ? ov.LowBalanceThreshold : null;
+        }
+        return this.GlobalLowBalanceThreshold is > 0 ? this.GlobalLowBalanceThreshold : null;
+    }
+
+    public double? EffectiveDailySpendThreshold(string provider)
+    {
+        if (!this.QuotaWarningNotificationsEnabled)
+        {
+            return null;
+        }
+        if (this.ProviderQuotaWarnings.TryGetValue(provider, out var ov))
+        {
+            if (ov.Mode == "off") return null;
+            if (ov.Mode == "custom") return ov.DailySpendThreshold is > 0 ? ov.DailySpendThreshold : null;
+        }
+        return this.GlobalDailySpendThreshold is > 0 ? this.GlobalDailySpendThreshold : null;
     }
     public string? SelectedMenuProvider { get; set; }
     public bool MergedMenuLastSelectedWasOverview { get; set; }
