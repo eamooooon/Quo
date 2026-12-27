@@ -226,7 +226,9 @@ public sealed class DeepSeekLocalScanner
         }
 
         // Reconcile against official DeepSeek platform Harness (DSH) billing when Platform Token is configured.
-        // Local projcache only tracks main turn steps and omits background helper calls (title, web summary, etc.).
+        // Local projcache omits `web/deepseek-search-llm-request` and `session/title-llm-request` token usage
+        // (those events in session.v4.jsonl.zstd only store the request body without response usage).
+        // Attribute any daily official delta back to the real sessions on that day rather than creating a fake session.
         if (officialHarness?.Daily is { Count: > 0 } officialDays)
         {
             foreach (var off in officialDays)
@@ -238,7 +240,67 @@ public sealed class DeepSeekLocalScanner
                 dayAgg.TryGetValue(off.Date, out var localAcc);
                 var deltaTokens = Math.Max(0, offTokens - localAcc.Tokens);
                 var deltaCost = Math.Max(0, offCost - localAcc.CostCny);
-                if (deltaTokens > 0 || deltaCost > 0.0001)
+                if (deltaTokens <= 0 && deltaCost <= 0.0001) continue;
+
+                var daySessions = sessions
+                    .Select(s => (Session: s, Day: s.Days.FirstOrDefault(d => d.Day == off.Date)))
+                    .Where(x => x.Day != null)
+                    .ToList();
+
+                if (daySessions.Count > 0)
+                {
+                    var totalLocalTokens = daySessions.Sum(x => Math.Max(1L, x.Day!.Tokens));
+                    long remainingTokens = deltaTokens;
+                    double remainingCost = deltaCost;
+                    for (var i = 0; i < daySessions.Count; i++)
+                    {
+                        var item = daySessions[i];
+                        var day = item.Day!;
+                        long addTokens;
+                        double addCost;
+                        if (i == daySessions.Count - 1)
+                        {
+                            addTokens = remainingTokens;
+                            addCost = remainingCost;
+                        }
+                        else
+                        {
+                            var ratio = Math.Max(1L, day.Tokens) / (double)totalLocalTokens;
+                            addTokens = (long)Math.Round(deltaTokens * ratio);
+                            addCost = deltaCost * ratio;
+                            remainingTokens -= addTokens;
+                            remainingCost -= addCost;
+                        }
+
+                        day.Tokens += addTokens;
+                        day.CostUSD = (day.CostUSD ?? 0) + addCost;
+                        if (day.Models is { Count: > 0 })
+                        {
+                            day.Models[0].TotalTokens += addTokens;
+                            day.Models[0].EstimatedCostUSD = (day.Models[0].EstimatedCostUSD ?? 0) + addCost;
+                        }
+                        if (day.Hours is { Count: > 0 })
+                        {
+                            day.Hours[0].Tokens += addTokens;
+                            day.Hours[0].EstimatedCostUSD = (day.Hours[0].EstimatedCostUSD ?? 0) + addCost;
+                        }
+                    }
+
+                    // Sync dayAgg so CostPayload matches the reconciled total.
+                    if (!dayAgg.TryGetValue(off.Date, out var dAcc))
+                    {
+                        dAcc = (0, 0, new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase));
+                    }
+                    dAcc.Tokens += deltaTokens;
+                    dAcc.CostCny += deltaCost;
+                    var topModel = off.ModelBreakdowns?.FirstOrDefault()?.ModelName
+                        ?? dAcc.Models.Keys.FirstOrDefault()
+                        ?? "deepseek-flash";
+                    dAcc.Models.TryGetValue(topModel, out var mAcc);
+                    dAcc.Models[topModel] = (mAcc.Tokens + deltaTokens, mAcc.CostCny + deltaCost);
+                    dayAgg[off.Date] = dAcc;
+                }
+                else
                 {
                     var topModel = off.ModelBreakdowns?.FirstOrDefault()?.ModelName ?? "deepseek-flash";
                     var parsedDay = DateTime.TryParseExact(off.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
@@ -247,7 +309,7 @@ public sealed class DeepSeekLocalScanner
                     var ts = new DateTimeOffset(parsedDay.AddHours(DateTime.Now.Date == parsedDay ? DateTime.Now.Hour : 12), TimeZoneInfo.Local.GetUtcOffset(parsedDay));
                     AddSession(
                         $"dsh-platform-delta-{off.Date}",
-                        "后台 / 辅助请求",
+                        "其他 / 已删除会话",
                         topModel,
                         deltaTokens > 0 ? deltaTokens : 1,
                         null,
