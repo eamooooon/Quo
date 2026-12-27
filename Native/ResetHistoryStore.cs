@@ -150,6 +150,99 @@ public static class ResetHistoryStore
                 }
                 SaveUnlocked(file);
             }
+
+            if (payload.Provider == "codex" && list.Count < 2)
+            {
+                SeedCodexFromRecentLogsUnlocked(file, key, list);
+            }
+        }
+    }
+
+    private static void SeedCodexFromRecentLogsUnlocked(HistoryFile file, string key, List<long> list)
+    {
+        try
+        {
+            var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME")?.Trim();
+            if (string.IsNullOrEmpty(codexHome))
+            {
+                codexHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+            }
+            var sessionsRoot = Path.Combine(codexHome, "sessions");
+            if (!Directory.Exists(sessionsRoot))
+            {
+                return;
+            }
+            var cutoffUtc = DateTime.UtcNow.AddDays(-21);
+            var recentFiles = Directory.EnumerateFiles(sessionsRoot, "*.jsonl", SearchOption.AllDirectories)
+                .Select(p => new FileInfo(p))
+                .Where(f => f.LastWriteTimeUtc >= cutoffUtc && f.Length > 0)
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Take(25)
+                .ToList();
+
+            var foundStarts = new List<long>();
+            foreach (var fi in recentFiles)
+            {
+                try
+                {
+                    using var fs = new FileStream(fi.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var sr = new StreamReader(fs);
+                    string? line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        if (!line.Contains("\"rate_limits\"", StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(line);
+                            if (doc.RootElement.TryGetProperty("payload", out var payloadEl)
+                                && payloadEl.TryGetProperty("rate_limits", out var rl)
+                                && rl.ValueKind == JsonValueKind.Object
+                                && rl.TryGetProperty("secondary", out var sec)
+                                && sec.ValueKind == JsonValueKind.Object)
+                            {
+                                var resetsAt = NativeHttp.ReadInt64(sec, "resets_at");
+                                var winMin = NativeHttp.ReadInt64(sec, "window_minutes") ?? 10080;
+                                if (resetsAt is > 0 && winMin > 0)
+                                {
+                                    foundStarts.Add(resetsAt.Value - winMin * 60);
+                                }
+                            }
+                        }
+                        catch (JsonException)
+                        {
+                        }
+                    }
+                }
+                catch (IOException)
+                {
+                }
+            }
+
+            bool changed = false;
+            foreach (var sec in foundStarts)
+            {
+                int idx = list.FindIndex(existing => Math.Abs(existing - sec) <= (long)DedupeWindow.TotalSeconds);
+                if (idx < 0)
+                {
+                    list.Add(sec);
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                list.Sort();
+                if (list.Count > 64)
+                {
+                    list.RemoveRange(0, list.Count - 64);
+                }
+                SaveUnlocked(file);
+            }
+        }
+        catch
+        {
         }
     }
 
