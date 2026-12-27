@@ -388,6 +388,7 @@ public sealed class NativeConfigStore
             SessionLabel = "Balance",
             WeeklyLabel = "Balance",
             BalanceOnly = true,
+            SupportsTokenCost = true,
             SupportsAPIKey = true,
             DashboardURL = "https://platform.deepseek.com/usage",
             StatusLinkURL = "https://status.deepseek.com",

@@ -30,6 +30,7 @@ public sealed class UsageStore
     private readonly OAuthProvidersClient oauthProviders;
     private readonly CodexLocalScanner codexScanner = new();
     private readonly AntigravityLocalScanner antigravityScanner = new();
+    private readonly DeepSeekLocalScanner deepSeekScanner = new();
     private readonly Dictionary<string, ProviderPayload> accountPayloads = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim usageGate = new(1, 1);
     private readonly SemaphoreSlim costGate = new(1, 1);
@@ -500,6 +501,16 @@ public sealed class UsageStore
                 this.SaveHistorySnapshot("antigravity", nativeAgy.History);
                 this.NotifyChanged();
             }
+            if (providers.Any(entry => entry.Provider == "deepseek"))
+            {
+                var nativeDs = await Task.Run(() => this.deepSeekScanner.Scan());
+                this.Costs["deepseek"] = nativeDs.Cost;
+                var state = this.HistoryFor("deepseek");
+                state.History = nativeDs.History;
+                state.LoadedAt = DateTimeOffset.Now;
+                this.SaveHistorySnapshot("deepseek", nativeDs.History);
+                this.NotifyChanged();
+            }
 
             if (providers.Any(entry => entry.Provider == "cursor"))
             {
@@ -607,7 +618,7 @@ public sealed class UsageStore
     }
 
     /// Providers whose CLI emits per-session history (`codex-history`, `antigravity-history`).
-    public static bool HasSessionHistory(string provider) => provider is "codex" or "antigravity";
+    public static bool HasSessionHistory(string provider) => provider is "codex" or "antigravity" or "deepseek";
 
     private sealed class HistoryState
     {
@@ -700,6 +711,17 @@ public sealed class UsageStore
                 var nativeAgy = await Task.Run(() => this.antigravityScanner.Scan());
                 this.Costs["antigravity"] = nativeAgy.Cost;
                 state.History = nativeAgy.History;
+                state.LoadedAt = DateTimeOffset.Now;
+                this.SaveHistorySnapshot(provider, state.History);
+                this.SaveStateSnapshot();
+                this.NotifyChanged();
+                return this.LocalUsageFor(provider);
+            }
+            if (provider == "deepseek")
+            {
+                var nativeDs = await Task.Run(() => this.deepSeekScanner.Scan());
+                this.Costs["deepseek"] = nativeDs.Cost;
+                state.History = nativeDs.History;
                 state.LoadedAt = DateTimeOffset.Now;
                 this.SaveHistorySnapshot(provider, state.History);
                 this.SaveStateSnapshot();

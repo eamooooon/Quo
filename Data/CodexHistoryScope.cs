@@ -32,7 +32,7 @@ public static class CodexHistoryScope
             {
                 return true;
             }
-            var firstParty = root.Provider is null or "openai" or "antigravity";
+            var firstParty = root.Provider is null or "openai" or "antigravity" or "deepseek";
             if (!firstParty)
             {
                 return false;

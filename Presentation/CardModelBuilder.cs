@@ -617,7 +617,7 @@ public static class CardModelBuilder
     private static InlineDashboardModel? InlineDashboard(Input input)
     {
         if (!input.Settings.TokenCostUsageEnabled || !input.Entry.SupportsTokenCost ||
-            input.Cost is not { } cost || (cost.Daily.Count == 0 && cost.MeteredCostUSD == null))
+            input.Cost is not { } cost || (cost.Daily.Count == 0 && cost.MeteredCostUSD == null && cost.SessionTokens == null && cost.Last30DaysTokens == null))
         {
             return null;
         }
@@ -651,9 +651,10 @@ public static class CardModelBuilder
             var todayDay = inWindow.FirstOrDefault(item => item.Date == today).Day;
             var latestDay = inWindow.Where(item => item.Day.TotalTokens > 0).OrderBy(item => item.Date).LastOrDefault().Day;
             var windowCost = inWindow.Where(item => item.Day.EstimatedCostUSD.HasValue).Sum(item => item.Day.EstimatedCostUSD!.Value);
-            kpis.Add(new(L("Today"), todayDay?.EstimatedCostUSD is { } todayCost ? Money(todayCost) : "—", true));
-            kpis.Add(new(historyTitle, inWindow.Any(item => item.Day.EstimatedCostUSD.HasValue) ? Money(windowCost) : "—", false));
-            kpis.Add(new(L("Latest tokens"), latestDay != null ? UsageFormatter.TokenCountString(latestDay.TotalTokens) : "—", false));
+            var showZero = input.Entry.Provider == "deepseek";
+            kpis.Add(new(L("Today"), todayDay?.EstimatedCostUSD is { } todayCost ? Money(todayCost) : (showZero ? Money(0) : "—"), true));
+            kpis.Add(new(historyTitle, inWindow.Any(item => item.Day.EstimatedCostUSD.HasValue) ? Money(windowCost) : (showZero ? Money(0) : "—"), false));
+            kpis.Add(new(L("Latest tokens"), latestDay != null ? UsageFormatter.TokenCountString(latestDay.TotalTokens) : (showZero ? "0" : "—"), false));
             kpis.Add(new(tokenHistoryTitle, UsageFormatter.TokenCountString(inWindow.Sum(item => item.Day.TotalTokens)), false));
             AppendWeeklyCycleKpis(input, scoped.Select(d => (d.Day, d.TotalTokens, d.EstimatedCostUSD, d.Hours)), Money, kpis);
         }
