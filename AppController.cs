@@ -103,6 +103,12 @@ public sealed class AppController : IDisposable
         await this.Store.LoadCatalogAsync();
         this.UpdateTrayIcons();
         this.Store.StartTimer();
+        // Pre-warm MenuWindow off-screen (HWND + D3D + DWM Acrylic + icons) so the first tray click opens instantly.
+        _ = this.dispatcher.BeginInvoke(() =>
+        {
+            this.menu ??= new MenuWindow(this);
+            this.menu.Warmup();
+        }, DispatcherPriority.Background);
         await this.Store.RefreshAsync();
     }
 

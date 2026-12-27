@@ -28,12 +28,8 @@ public sealed class MenuWindow : Window
     private TokenActivityGrid? activeActivityGrid;
     private Rect? anchor;
     private bool suppressDeactivate;
-    private double currentHeight = 320;
-    private double animFromHeight;
-    private double animToHeight;
-    private long animStartTicks;
-    private bool animSubscribed;
-    private const double HeightAnimDurationMs = 160;
+    private bool warmedUp;
+    private readonly TranslateTransform contentShift = new();
 
     public MenuWindow(AppController controller)
     {
@@ -64,12 +60,13 @@ public sealed class MenuWindow : Window
         // Manual sizing prevents WPF's top-anchored SizeToContent from shrinking the bottom edge away from the taskbar before repositioning.
         this.SizeToContent = SizeToContent.Manual;
         this.Width = MenuElements.MenuWidth + (WindowEffects.SupportsSystemBackdrop ? 0 : 2) + Shadow * 2;
-        this.Height = this.currentHeight;
+        this.Height = 320;
         this.UseLayoutRounding = true;
         this.Title = "Quo";
+        this.content.RenderTransform = this.contentShift;
         this.scroller = new ScrollViewer
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = this.content,
             Focusable = false,
@@ -101,7 +98,6 @@ public sealed class MenuWindow : Window
         {
             if (!this.IsVisible)
             {
-                this.StopHeightAnimation();
                 this.CloseSubmenu();
             }
         };
@@ -227,29 +223,64 @@ public sealed class MenuWindow : Window
         WindowEffects.ApplyAcrylic(this, this.palette.IsDark);
     }
 
+    /// Off-screen cold-start warmup: creates the HWND, primes WPF/D3D, caches provider icons, and initializes Acrylic
+    /// without activating or stealing focus so the user's very first tray click opens immediately.
+    public void Warmup()
+    {
+        if (this.warmedUp || this.IsVisible)
+        {
+            return;
+        }
+        this.warmedUp = true;
+        try
+        {
+            this.Rebuild();
+            this.suppressDeactivate = true;
+            this.ShowActivated = false;
+            this.Opacity = 0;
+            this.Left = -10000;
+            this.Top = -10000;
+            this.Show();
+            this.UpdateLayout();
+            this.ApplyMaterial(force: true);
+            this.Hide();
+        }
+        catch
+        {
+        }
+        finally
+        {
+            this.ShowActivated = true;
+            this.Opacity = 1;
+            this.suppressDeactivate = false;
+        }
+    }
+
     public void ShowFor(string sourceKey, Rect? iconRect)
     {
-        this.StopHeightAnimation();
         this.SourceKey = sourceKey;
         this.anchor = iconRect;
         this.Rebuild();
         this.suppressDeactivate = true;
         var wasVisible = this.IsVisible;
-        var targetHeight = this.MeasureTargetHeight();
+        var (targetHeight, needsScroll) = this.MeasureTargetHeight();
+        this.scroller.VerticalScrollBarVisibility = needsScroll ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
         if (!wasVisible)
         {
-            // Keep invisible while WPF lays out and positions the window so the first frame never jumps.
+            // Keep invisible while positioning so the first visible frame lands directly above the tray.
             this.Opacity = 0;
             this.Height = targetHeight;
-            this.currentHeight = targetHeight;
             this.Show();
         }
         this.UpdateLayout();
-        this.PositionImmediate(this.MeasureTargetHeight());
+        var (finalHeight, finalScroll) = this.MeasureTargetHeight();
+        this.scroller.VerticalScrollBarVisibility = finalScroll ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
+        this.PositionImmediate(finalHeight);
         this.ApplyMaterial(force: !wasVisible);
         if (!wasVisible)
         {
             this.Opacity = 1;
+            this.AnimateContentTransition(4);
         }
         this.Activate();
         if (new System.Windows.Interop.WindowInteropHelper(this).Handle is var handle && handle != IntPtr.Zero)
@@ -264,76 +295,37 @@ public sealed class MenuWindow : Window
         // Rebuilding would detach the row that owns an open submenu.
         if (this.IsVisible && this.submenu?.IsVisible != true)
         {
-            var offset = this.scroller.VerticalOffset;
+            var prevHeight = this.ActualHeight > 0 ? this.ActualHeight : this.Height;
+            var offset = animate ? 0 : this.scroller.VerticalOffset;
             this.Rebuild();
             this.UpdateLayout();
             this.scroller.ScrollToVerticalOffset(offset);
-            var targetHeight = this.MeasureTargetHeight();
+            var (targetHeight, needsScroll) = this.MeasureTargetHeight();
+            this.scroller.VerticalScrollBarVisibility = needsScroll ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
+            // Single bottom-anchored SetWindowPos avoids per-frame DWM Acrylic surface reallocation jank.
+            this.PositionImmediate(targetHeight);
             if (animate)
             {
-                this.AnimateHeightTo(targetHeight);
-                this.AnimateContentFade();
-            }
-            else
-            {
-                this.StopHeightAnimation();
-                this.PositionImmediate(targetHeight);
+                var delta = targetHeight - prevHeight;
+                var startY = Math.Abs(delta) < 1 ? 0 : (delta > 0 ? 5 : -5);
+                this.AnimateContentTransition(startY);
             }
         }
     }
 
-    private void AnimateContentFade()
+    private void AnimateContentTransition(double startOffsetY)
     {
-        var anim = new DoubleAnimation(0.76, 1.0, TimeSpan.FromMilliseconds(110))
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var duration = TimeSpan.FromMilliseconds(135);
+        this.content.BeginAnimation(OpacityProperty, new DoubleAnimation(0.68, 1.0, duration) { EasingFunction = ease });
+        if (Math.Abs(startOffsetY) > 0.1)
         {
-            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-        };
-        this.content.BeginAnimation(OpacityProperty, anim);
-    }
-
-    private void AnimateHeightTo(double targetHeight)
-    {
-        if (Math.Abs(targetHeight - this.currentHeight) <= 1.0)
-        {
-            this.StopHeightAnimation();
-            this.PositionImmediate(targetHeight);
-            return;
+            this.contentShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startOffsetY, 0, duration) { EasingFunction = ease });
         }
-        this.animFromHeight = this.currentHeight;
-        this.animToHeight = targetHeight;
-        this.animStartTicks = Stopwatch.GetTimestamp();
-        if (!this.animSubscribed)
+        else
         {
-            this.animSubscribed = true;
-            CompositionTarget.Rendering += this.OnHeightAnimationFrame;
-        }
-    }
-
-    private void StopHeightAnimation()
-    {
-        if (this.animSubscribed)
-        {
-            this.animSubscribed = false;
-            CompositionTarget.Rendering -= this.OnHeightAnimationFrame;
-        }
-    }
-
-    private void OnHeightAnimationFrame(object? sender, EventArgs e)
-    {
-        if (!this.IsVisible)
-        {
-            this.StopHeightAnimation();
-            return;
-        }
-        var elapsedMs = (Stopwatch.GetTimestamp() - this.animStartTicks) * 1000.0 / Stopwatch.Frequency;
-        var t = Math.Clamp(elapsedMs / HeightAnimDurationMs, 0.0, 1.0);
-        // Cubic ease-out for crisp, bottom-anchored expansion/contraction.
-        var ease = 1.0 - Math.Pow(1.0 - t, 3);
-        var h = this.animFromHeight + (this.animToHeight - this.animFromHeight) * ease;
-        this.PositionImmediate(h);
-        if (t >= 1.0)
-        {
-            this.StopHeightAnimation();
+            this.contentShift.BeginAnimation(TranslateTransform.YProperty, null);
+            this.contentShift.Y = 0;
         }
     }
 
@@ -355,14 +347,16 @@ public sealed class MenuWindow : Window
         return (workArea, point, scale);
     }
 
-    private double MeasureTargetHeight()
+    private (double TotalHeight, bool NeedsScroll) MeasureTargetHeight()
     {
         var (workArea, _, _) = this.TargetMonitorMetrics();
         var maxVisibleHeight = Math.Max(200, workArea.Height - ScreenMargin * 2 - 10);
         this.scroller.MaxHeight = maxVisibleHeight;
         this.chrome.Measure(new Size(this.Width, double.PositiveInfinity));
         var desired = Math.Ceiling(this.chrome.DesiredSize.Height);
-        return Math.Clamp(desired, 120, maxVisibleHeight + Shadow * 2);
+        var maxTotal = maxVisibleHeight + Shadow * 2;
+        var needsScroll = desired > maxTotal + 1;
+        return (Math.Clamp(desired, 120, maxTotal), needsScroll);
     }
 
     /// Places the flyout with its bottom edge anchored above the notification area, clamped to the monitor work area.
@@ -371,7 +365,6 @@ public sealed class MenuWindow : Window
         var (workArea, point, scale) = this.TargetMonitorMetrics();
         var maxVisibleHeight = Math.Max(200, workArea.Height - ScreenMargin * 2 - 10);
         this.scroller.MaxHeight = maxVisibleHeight;
-        this.currentHeight = totalHeight;
         // Lay out the visible surface; the window itself extends `Shadow` beyond it on every side.
         var width = this.Width - Shadow * 2;
         var height = Math.Max(80, totalHeight - Shadow * 2);
