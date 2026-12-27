@@ -278,7 +278,8 @@ public sealed class UsageStore
             "codex" => await this.codexApi.FetchAsync(active, this.accounts, cts.Token),
             "antigravity" => await this.antigravityApi.FetchAsync(active, this.accounts, cts.Token),
             "cursor" => await this.cursorApi.FetchStatusAsync(active, cts.Token),
-            "deepseek" => await this.deepSeekApi.FetchAsync(active, cts.Token),
+            "deepseek" => await this.deepSeekApi.FetchAsync(active, cts.Token, "deepseek"),
+            "dsh" => await this.deepSeekApi.FetchAsync(active, cts.Token, "dsh"),
             "claude" => await this.oauthProviders.FetchClaudeAsync(cts.Token),
             "gemini" => await this.oauthProviders.FetchGeminiAsync(cts.Token),
             "copilot" => await this.oauthProviders.FetchCopilotAsync(active, cts.Token),
@@ -503,12 +504,19 @@ public sealed class UsageStore
             }
             if (providers.Any(entry => entry.Provider == "deepseek"))
             {
-                var nativeDs = await Task.Run(() => this.deepSeekScanner.Scan());
-                this.Costs["deepseek"] = nativeDs.Cost;
-                var state = this.HistoryFor("deepseek");
-                state.History = nativeDs.History;
+                using var cts = new CancellationTokenSource(CostTimeout);
+                var dsCost = await this.deepSeekApi.FetchCostAsync(cts.Token);
+                this.Costs["deepseek"] = dsCost;
+                this.NotifyChanged();
+            }
+            if (providers.Any(entry => entry.Provider == "dsh"))
+            {
+                var nativeDsh = await Task.Run(() => this.deepSeekScanner.Scan());
+                this.Costs["dsh"] = nativeDsh.Cost;
+                var state = this.HistoryFor("dsh");
+                state.History = nativeDsh.History;
                 state.LoadedAt = DateTimeOffset.Now;
-                this.SaveHistorySnapshot("deepseek", nativeDs.History);
+                this.SaveHistorySnapshot("dsh", nativeDsh.History);
                 this.NotifyChanged();
             }
 
@@ -617,8 +625,21 @@ public sealed class UsageStore
         }
     }
 
-    /// Providers whose CLI emits per-session history (`codex-history`, `antigravity-history`).
-    public static bool HasSessionHistory(string provider) => provider is "codex" or "antigravity" or "deepseek";
+    public bool HasDeepSeekPlatformToken => !string.IsNullOrEmpty(this.configStore.GetPlatformToken("deepseek"));
+
+    public Task<string?> SetDeepSeekPlatformTokenAsync(string? token)
+    {
+        var error = this.configStore.SetPlatformToken("deepseek", token);
+        if (error != null)
+        {
+            return Task.FromResult<string?>(error);
+        }
+        this.NotifyChanged();
+        return Task.FromResult<string?>(null);
+    }
+
+    /// Providers whose local scanner emits per-session history.
+    public static bool HasSessionHistory(string provider) => provider is "codex" or "antigravity" or "dsh";
 
     private sealed class HistoryState
     {
@@ -717,11 +738,11 @@ public sealed class UsageStore
                 this.NotifyChanged();
                 return this.LocalUsageFor(provider);
             }
-            if (provider == "deepseek")
+            if (provider == "dsh")
             {
-                var nativeDs = await Task.Run(() => this.deepSeekScanner.Scan());
-                this.Costs["deepseek"] = nativeDs.Cost;
-                state.History = nativeDs.History;
+                var nativeDsh = await Task.Run(() => this.deepSeekScanner.Scan());
+                this.Costs["dsh"] = nativeDsh.Cost;
+                state.History = nativeDsh.History;
                 state.LoadedAt = DateTimeOffset.Now;
                 this.SaveHistorySnapshot(provider, state.History);
                 this.SaveStateSnapshot();

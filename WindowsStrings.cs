@@ -182,6 +182,13 @@ internal static class WindowsStrings
             "Adjust the Acrylic glass opacity of the main and detail panels.",
             "调节主面板和二级详情页的毛玻璃不透明度。",
             "調整主面板與次級詳情頁的毛玻璃不透明度。"),
+        ["windows_today_tokens"] = ("Today's tokens", "今日 token 用量", "今日 token 用量"),
+        ["windows_today_cost"] = ("Today's cost", "今日费用", "今日費用"),
+        ["windows_deepseek_platform_token_title"] = ("Platform Token (optional)", "Platform Token（可选）", "Platform Token（選填）"),
+        ["windows_deepseek_platform_token_subtitle"] = (
+            "Paste your platform.deepseek.com web session token to fetch official daily tokens and spend. Without it, Quo tracks daily spend from balance changes.",
+            "填入 platform.deepseek.com 网页端令牌即可拉取官方每日 Token 与消费明细；不填时自动按余额变动统计每日消费。",
+            "填入 platform.deepseek.com 網頁端權杖即可拉取官方每日 Token 與消費明細；未填時自動依餘額變動統計每日消費。"),
     };
 
     public static bool TryGet(string languageCode, string key, out string value)

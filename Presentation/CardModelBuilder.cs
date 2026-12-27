@@ -116,7 +116,7 @@ public static class CardModelBuilder
                 if (id == "primary" && input.Entry.BalanceOnly && !string.IsNullOrWhiteSpace(window.ResetDescription))
                 {
                     var text = window.ResetDescription!.Trim();
-                    if (input.Entry.Provider == "deepseek")
+                    if (input.Entry.Provider is "deepseek" or "dsh")
                     {
                         text = LocalizeDeepSeekBalance(text);
                     }
@@ -641,7 +641,7 @@ public static class CardModelBuilder
         }
         if (input.LocalDaily is { } scoped)
         {
-            // Codex history filtered to the chosen scope: the same window as the cost report, from the scoped days.
+            // Local history filtered to the chosen scope: the same window as the cost report, from the scoped days.
             var today = input.Now.ToLocalTime().Date;
             var windowStart = today.AddDays(-(historyDays - 1));
             var inWindow = scoped
@@ -649,24 +649,31 @@ public static class CardModelBuilder
                 .Where(item => item.Date >= windowStart && item.Date <= today)
                 .ToList();
             var todayDay = inWindow.FirstOrDefault(item => item.Date == today).Day;
-            var latestDay = inWindow.Where(item => item.Day.TotalTokens > 0).OrderBy(item => item.Date).LastOrDefault().Day;
             var windowCost = inWindow.Where(item => item.Day.EstimatedCostUSD.HasValue).Sum(item => item.Day.EstimatedCostUSD!.Value);
-            var showZero = input.Entry.Provider == "deepseek";
-            kpis.Add(new(L("Today"), todayDay?.EstimatedCostUSD is { } todayCost ? Money(todayCost) : (showZero ? Money(0) : "—"), true));
-            kpis.Add(new(historyTitle, inWindow.Any(item => item.Day.EstimatedCostUSD.HasValue) ? Money(windowCost) : (showZero ? Money(0) : "—"), false));
-            kpis.Add(new(L("Latest tokens"), latestDay != null ? UsageFormatter.TokenCountString(latestDay.TotalTokens) : (showZero ? "0" : "—"), false));
+            var showZero = input.Entry.Provider is "deepseek" or "dsh";
+            // Row 1: Today's tokens (emphasis) | 30d tokens
+            kpis.Add(new(L("windows_today_tokens"), todayDay != null ? UsageFormatter.TokenCountString(todayDay.TotalTokens) : (showZero ? "0" : "—"), true));
             kpis.Add(new(tokenHistoryTitle, UsageFormatter.TokenCountString(inWindow.Sum(item => item.Day.TotalTokens)), false));
+            // Row 2: Today's cost (emphasis) | 30d cost
+            kpis.Add(new(L("windows_today_cost"), todayDay?.EstimatedCostUSD is { } todayCost ? Money(todayCost) : (showZero ? Money(0) : "—"), true));
+            kpis.Add(new(historyTitle, inWindow.Any(item => item.Day.EstimatedCostUSD.HasValue) ? Money(windowCost) : (showZero ? Money(0) : "—"), false));
+            // Row 3: This cycle (emphasis) | Last cycle
             AppendWeeklyCycleKpis(input, scoped.Select(d => (d.Day, d.TotalTokens, d.EstimatedCostUSD, d.Hours)), Money, kpis);
         }
         else
         {
-            kpis.Add(new(L("Today"), (cost.SessionCostUSD.HasValue ? Money(cost.SessionCostUSD.Value) : "—"), true));
-            kpis.Add(new(historyTitle, (cost.Last30DaysCostUSD.HasValue ? Money(cost.Last30DaysCostUSD.Value) : "—") + historySuffix, false));
-            kpis.Add(new(L("Latest tokens"),
-                (latest?.TotalTokens is { } latestTokens ? UsageFormatter.TokenCountString(latestTokens) : "—") +
-                UsageFormatter.IncompleteUsageSuffix(latest?.IncompleteRequestCount), false));
+            var showZero = input.Entry.Provider is "deepseek" or "dsh";
+            // Row 1: Today's tokens (emphasis) | 30d tokens
+            kpis.Add(new(L("windows_today_tokens"),
+                cost.SessionTokens is { } todayTokens ? UsageFormatter.TokenCountString(todayTokens) : (showZero ? "0" : "—"), true));
             kpis.Add(new(tokenHistoryTitle,
-                (cost.Last30DaysTokens is { } tokens ? UsageFormatter.TokenCountString(tokens) : "—") + historySuffix, false));
+                (cost.Last30DaysTokens is { } tokens ? UsageFormatter.TokenCountString(tokens) : (showZero ? "0" : "—")) + historySuffix, false));
+            // Row 2: Today's cost (emphasis) | 30d cost
+            kpis.Add(new(L("windows_today_cost"),
+                cost.SessionCostUSD.HasValue ? Money(cost.SessionCostUSD.Value) : (showZero ? Money(0) : "—"), true));
+            kpis.Add(new(historyTitle,
+                (cost.Last30DaysCostUSD.HasValue ? Money(cost.Last30DaysCostUSD.Value) : (showZero ? Money(0) : "—")) + historySuffix, false));
+            // Row 3: This cycle (emphasis) | Last cycle
             AppendWeeklyCycleKpis(input, cost.Daily.Select(d => (d.Date, d.TotalTokens ?? 0L, d.TotalCost, (List<LocalUsageHour>?)null)), Money, kpis);
         }
 
@@ -798,7 +805,7 @@ public static class CardModelBuilder
                 return "—";
             }
             var tok = UsageFormatter.TokenCountString(tokens);
-            return hasCost ? $"{money(cost)} · {tok}" : tok;
+            return hasCost ? $"{tok} · {money(cost)}" : tok;
         }
 
         string RangeTag(DateTime start, DateTime end) => $"{start.Month}.{start.Day}–{end.Month}.{end.Day}";
@@ -806,7 +813,7 @@ public static class CardModelBuilder
         kpis.Add(new(
             $"{L("windows_cycle_current")} {RangeTag(currentStart, cycleEndHour)}",
             FormatCycleValue(curTokens, curCost, curHasCost),
-            false));
+            true));
         kpis.Add(new(
             $"{L("windows_cycle_previous")} {RangeTag(prevStart, currentStart)}",
             FormatCycleValue(prevTokens, prevCost, prevHasCost),

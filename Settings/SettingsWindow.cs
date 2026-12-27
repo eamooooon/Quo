@@ -1273,6 +1273,33 @@ public sealed class SettingsWindow : Window
                 this.ShowPane();
                 _ = store.RefreshAsync();
             };
+
+            if (entry.Provider == "deepseek")
+            {
+                var ptBox = new PasswordBox { MinWidth = 220 };
+                var ptSave = new Button { Content = L("windows_api_key_save"), Padding = new Thickness(12, 3, 12, 3), Margin = new Thickness(8, 0, 0, 0) };
+                var ptRow = new StackPanel { Orientation = Orientation.Horizontal };
+                ptRow.Children.Add(ptBox);
+                ptRow.Children.Add(ptSave);
+                var ptSub = store.HasDeepSeekPlatformToken
+                    ? $"{L("windows_api_key_configured")} · {L("windows_deepseek_platform_token_subtitle")}"
+                    : L("windows_deepseek_platform_token_subtitle");
+                credentials.Row(L("windows_deepseek_platform_token_title"), ptSub, ptRow);
+                ptSave.Click += async (_, _) =>
+                {
+                    ptSave.IsEnabled = false;
+                    var err = await store.SetDeepSeekPlatformTokenAsync(ptBox.Password);
+                    ptSave.IsEnabled = true;
+                    ptBox.Clear();
+                    if (err != null)
+                    {
+                        MessageBox.Show(this, err, entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                    this.ShowPane();
+                    _ = store.RefreshCostAsync(force: true);
+                };
+            }
         }
 
         if (entry.Provider == "antigravity")

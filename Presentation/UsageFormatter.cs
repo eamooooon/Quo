@@ -210,7 +210,7 @@ public static class UsageFormatter
             "EUR" => "€",
             "GBP" => "£",
             "JPY" => "¥",
-            "CNY" => "CN¥",
+            "CNY" => "¥",
             "KRW" => "₩",
             "INR" => "₹",
             "BRL" => "R$",

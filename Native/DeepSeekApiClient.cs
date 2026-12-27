@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -10,11 +12,17 @@ using CodexBar.Windows.Data;
 
 namespace CodexBar.Windows.Native;
 
-/// Native C# DeepSeek balance fetcher: resolves API key from config.json, environment variables, or ~/.deepseek
-/// and calls https://api.deepseek.com/user/balance directly.
+/// Native C# DeepSeek client:
+/// 1) Fetches live balance via `https://api.deepseek.com/user/balance` (API Key).
+/// 2) Fetches daily usage/cost via `platform.deepseek.com` when an optional Platform Token is configured,
+///    or falls back to tracking daily balance-decrease deltas locally (always showing ¥0.00 / 0 when idle).
 public sealed class DeepSeekApiClient
 {
     private const string BalanceUrl = "https://api.deepseek.com/user/balance";
+    private const string UsageAmountByKeyUrl = "https://platform.deepseek.com/api/v0/usage/by_api_key/amount";
+    private const string UsageCostByKeyUrl = "https://platform.deepseek.com/api/v0/usage/by_api_key/cost";
+
+    private static readonly object SpendLock = new();
     private readonly NativeConfigStore configStore;
 
     public DeepSeekApiClient(NativeConfigStore configStore)
@@ -22,12 +30,15 @@ public sealed class DeepSeekApiClient
         this.configStore = configStore;
     }
 
-    public async Task<ProviderPayload> FetchAsync(AccountStore.ProviderAccount? account = null, CancellationToken ct = default)
+    public async Task<ProviderPayload> FetchAsync(
+        AccountStore.ProviderAccount? account = null,
+        CancellationToken ct = default,
+        string providerId = "deepseek")
     {
-        var apiKey = !string.IsNullOrWhiteSpace(account?.ApiKey) ? account!.ApiKey!.Trim() : ResolveApiKey();
+        var apiKey = !string.IsNullOrWhiteSpace(account?.ApiKey) ? account!.ApiKey!.Trim() : ResolveApiKey(providerId);
         if (string.IsNullOrEmpty(apiKey))
         {
-            return ErrorPayload("Missing DeepSeek API key.");
+            return ErrorPayload(providerId, "Missing DeepSeek API key.");
         }
 
         try
@@ -40,14 +51,14 @@ public sealed class DeepSeekApiClient
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
             {
-                return ErrorPayload($"DeepSeek API error: HTTP {(int)resp.StatusCode}");
+                return ErrorPayload(providerId, $"DeepSeek API error: HTTP {(int)resp.StatusCode}");
             }
 
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             var isAvailable = NativeHttp.ReadBool(root, "is_available") ?? true;
 
-            string currency = "USD";
+            string currency = "CNY";
             double totalBalance = 0;
             double grantedBalance = 0;
             double toppedUpBalance = 0;
@@ -70,11 +81,16 @@ public sealed class DeepSeekApiClient
                 }
                 if (selected is { } s)
                 {
-                    currency = NativeHttp.ReadString(s, "currency") ?? "USD";
+                    currency = NativeHttp.ReadString(s, "currency") ?? "CNY";
                     totalBalance = NativeHttp.ReadDouble(s, "total_balance") ?? 0;
                     grantedBalance = NativeHttp.ReadDouble(s, "granted_balance") ?? 0;
                     toppedUpBalance = NativeHttp.ReadDouble(s, "topped_up_balance") ?? 0;
                 }
+            }
+
+            if (providerId == "deepseek")
+            {
+                RecordBalanceDelta(currency, totalBalance);
             }
 
             var symbol = string.Equals(currency, "CNY", StringComparison.OrdinalIgnoreCase) ? "¥" : "$";
@@ -101,7 +117,7 @@ public sealed class DeepSeekApiClient
 
             return new ProviderPayload
             {
-                Provider = "deepseek",
+                Provider = providerId,
                 Source = "api",
                 RateWindowLabels = new RateWindowLabels { Primary = "Balance" },
                 Usage = new UsageSnapshot
@@ -112,19 +128,289 @@ public sealed class DeepSeekApiClient
                         ResetDescription = detail,
                     },
                     UpdatedAt = DateTimeOffset.UtcNow,
-                    Identity = new ProviderIdentitySnapshot { ProviderID = "deepseek" },
+                    Identity = new ProviderIdentitySnapshot { ProviderID = providerId },
                 },
             };
         }
         catch (Exception ex)
         {
-            return ErrorPayload($"DeepSeek network error: {ex.Message}");
+            return ErrorPayload(providerId, $"DeepSeek network error: {NativeHttp.FormatException(ex)}");
         }
     }
 
-    private string? ResolveApiKey()
+    public async Task<CostPayload> FetchCostAsync(CancellationToken ct = default)
     {
-        var fromConfig = this.configStore.GetApiKey("deepseek");
+        var platformToken = this.ResolvePlatformToken();
+        if (!string.IsNullOrEmpty(platformToken))
+        {
+            try
+            {
+                var official = await FetchPlatformUsageAsync(platformToken, ct);
+                if (official != null)
+                {
+                    return official;
+                }
+            }
+            catch
+            {
+                // Fall back to local balance-delta tracker below.
+            }
+        }
+
+        return BuildBalanceDeltaCostPayload();
+    }
+
+    private string? ResolvePlatformToken()
+    {
+        var cfg = this.configStore.GetPlatformToken("deepseek");
+        if (!string.IsNullOrEmpty(cfg))
+        {
+            return cfg;
+        }
+        foreach (var env in new[] { "DEEPSEEK_PLATFORM_TOKEN", "DEEPSEEK_USER_TOKEN" })
+        {
+            var val = NativeHttp.CleanTrim(Environment.GetEnvironmentVariable(env));
+            if (!string.IsNullOrEmpty(val))
+            {
+                return val;
+            }
+        }
+        return null;
+    }
+
+    private static async Task<CostPayload?> FetchPlatformUsageAsync(string platformToken, CancellationToken ct)
+    {
+        var now = DateTimeOffset.Now;
+        var todayLocal = now.Date;
+        var startLocal = todayLocal.AddDays(-29);
+        var endLocal = todayLocal.AddDays(1);
+        var tzSec = (int)TimeZoneInfo.Local.GetUtcOffset(now).TotalSeconds;
+        var startEpoch = new DateTimeOffset(startLocal, TimeZoneInfo.Local.GetUtcOffset(startLocal)).ToUnixTimeSeconds();
+        var endEpoch = new DateTimeOffset(endLocal, TimeZoneInfo.Local.GetUtcOffset(endLocal)).ToUnixTimeSeconds();
+        var query = $"?start={startEpoch}&end={endEpoch}&tz={tzSec}";
+
+        async Task<JsonDocument?> GetAsync(string url)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url + query);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", platformToken);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            req.Headers.TryAddWithoutValidation("x-client-platform", "web");
+            using var resp = await NativeHttp.Shared.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return null;
+            }
+            return JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+        }
+
+        var amtTask = GetAsync(UsageAmountByKeyUrl);
+        var costTask = GetAsync(UsageCostByKeyUrl);
+        await Task.WhenAll(amtTask, costTask);
+
+        using var amtDoc = await amtTask;
+        using var costDoc = await costTask;
+        if (amtDoc == null && costDoc == null)
+        {
+            return null;
+        }
+
+        var dayTokens = new Dictionary<string, long>(StringComparer.Ordinal);
+        var dayCosts = new Dictionary<string, double>(StringComparer.Ordinal);
+        string currency = "CNY";
+
+        static JsonElement? UnwrapBizData(JsonDocument? doc)
+        {
+            if (doc == null) return null;
+            var cur = doc.RootElement;
+            if (cur.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object) cur = d;
+            if (cur.TryGetProperty("biz_data", out var bd) && bd.ValueKind == JsonValueKind.Object) cur = bd;
+            return cur;
+        }
+
+        void CollectDaily(JsonElement? root, bool isCost)
+        {
+            if (root is not { } el || el.ValueKind != JsonValueKind.Object) return;
+            var curStr = NativeHttp.ReadString(el, "currency");
+            if (!string.IsNullOrEmpty(curStr)) currency = curStr;
+
+            // DeepSeek returns either `data` / `days` / `list` arrays or date-keyed dictionaries.
+            foreach (var prop in el.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in prop.Value.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.Object) continue;
+                        var date = NativeHttp.ReadString(item, "date", "day", "time");
+                        if (string.IsNullOrEmpty(date) || date.Length < 10) continue;
+                        date = date[..10];
+                        if (isCost)
+                        {
+                            var val = NativeHttp.ReadDouble(item, "total", "cost", "amount", "value") ?? 0;
+                            dayCosts[date] = dayCosts.GetValueOrDefault(date) + val;
+                        }
+                        else
+                        {
+                            var val = NativeHttp.ReadInt64(item, "total_tokens", "tokens", "total", "amount", "value") ?? 0;
+                            dayTokens[date] = dayTokens.GetValueOrDefault(date) + val;
+                        }
+                    }
+                }
+            }
+        }
+
+        CollectDaily(UnwrapBizData(amtDoc), isCost: false);
+        CollectDaily(UnwrapBizData(costDoc), isCost: true);
+
+        var allDays = dayTokens.Keys.Union(dayCosts.Keys).OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var daily = allDays.Select(d => new CostDailyEntry
+        {
+            Date = d,
+            TotalTokens = dayTokens.GetValueOrDefault(d),
+            TotalCost = dayCosts.GetValueOrDefault(d),
+        }).ToList();
+
+        var todayKey = todayLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return new CostPayload
+        {
+            Provider = "deepseek",
+            Source = "platform-api",
+            UpdatedAt = DateTimeOffset.Now,
+            CurrencyCode = currency,
+            SessionTokens = dayTokens.GetValueOrDefault(todayKey),
+            SessionCostUSD = dayCosts.GetValueOrDefault(todayKey),
+            HistoryDays = 30,
+            Last30DaysTokens = dayTokens.Values.Sum(),
+            Last30DaysCostUSD = dayCosts.Values.Sum(),
+            Daily = daily,
+        };
+    }
+
+    // ── Local balance-delta spend tracker (default when no Platform Token) ──
+
+    private sealed class BalanceSpendFile
+    {
+        public int Version { get; set; } = 1;
+        public string Currency { get; set; } = "CNY";
+        public double? LastBalance { get; set; }
+        public Dictionary<string, double> DailySpend { get; set; } = new(StringComparer.Ordinal);
+    }
+
+    private static string SpendCachePath => Path.Combine(AppSettings.Directory, "cache", "deepseek-balance-spend.json");
+
+    private static BalanceSpendFile LoadSpendFileUnlocked()
+    {
+        if (File.Exists(SpendCachePath))
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<BalanceSpendFile>(File.ReadAllText(SpendCachePath), NativeHttp.JsonOptions)
+                    ?? new BalanceSpendFile();
+            }
+            catch
+            {
+            }
+        }
+        return new BalanceSpendFile();
+    }
+
+    private static void RecordBalanceDelta(string currency, double currentBalance)
+    {
+        lock (SpendLock)
+        {
+            var file = LoadSpendFileUnlocked();
+            var todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (!string.Equals(file.Currency, currency, StringComparison.OrdinalIgnoreCase))
+            {
+                file.Currency = currency;
+                file.LastBalance = currentBalance;
+            }
+            else if (file.LastBalance is { } prev && currentBalance < prev - 0.0001)
+            {
+                var delta = prev - currentBalance;
+                file.DailySpend[todayKey] = file.DailySpend.GetValueOrDefault(todayKey) + delta;
+                file.LastBalance = currentBalance;
+            }
+            else
+            {
+                file.LastBalance = currentBalance;
+            }
+
+            // Prune older than 180 days.
+            var cutoff = DateTime.Now.Date.AddDays(-180).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            foreach (var k in file.DailySpend.Keys.Where(k => string.CompareOrdinal(k, cutoff) < 0).ToList())
+            {
+                file.DailySpend.Remove(k);
+            }
+
+            try
+            {
+                var dir = Path.GetDirectoryName(SpendCachePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var tmp = SpendCachePath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(file));
+                File.Move(tmp, SpendCachePath, overwrite: true);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static CostPayload BuildBalanceDeltaCostPayload()
+    {
+        BalanceSpendFile file;
+        lock (SpendLock)
+        {
+            file = LoadSpendFileUnlocked();
+        }
+
+        var today = DateTime.Now.Date;
+        var todayKey = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var windowStartKey = today.AddDays(-29).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var daily = file.DailySpend
+            .Where(kv => kv.Value > 0)
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => new CostDailyEntry
+            {
+                Date = kv.Key,
+                TotalTokens = 0,
+                TotalCost = kv.Value,
+            })
+            .ToList();
+
+        var last30Cost = file.DailySpend
+            .Where(kv => string.CompareOrdinal(kv.Key, windowStartKey) >= 0)
+            .Sum(kv => kv.Value);
+
+        return new CostPayload
+        {
+            Provider = "deepseek",
+            Source = "balance-delta",
+            UpdatedAt = DateTimeOffset.Now,
+            CurrencyCode = file.Currency,
+            SessionTokens = 0,
+            SessionCostUSD = file.DailySpend.GetValueOrDefault(todayKey),
+            HistoryDays = 30,
+            Last30DaysTokens = 0,
+            Last30DaysCostUSD = last30Cost,
+            Daily = daily,
+        };
+    }
+
+    private string? ResolveApiKey(string providerId)
+    {
+        if (providerId == "dsh")
+        {
+            var harness = ReadHarnessApiKey();
+            if (!string.IsNullOrEmpty(harness))
+            {
+                return harness;
+            }
+        }
+
+        var fromConfig = this.configStore.GetApiKey(providerId) ?? this.configStore.GetApiKey("deepseek");
         if (!string.IsNullOrEmpty(fromConfig))
         {
             return fromConfig;
@@ -236,9 +522,9 @@ public sealed class DeepSeekApiClient
         return null;
     }
 
-    private static ProviderPayload ErrorPayload(string message) => new()
+    private static ProviderPayload ErrorPayload(string providerId, string message) => new()
     {
-        Provider = "deepseek",
+        Provider = providerId,
         Source = "api",
         Error = new ProviderErrorPayload { Code = 1, Message = message },
     };

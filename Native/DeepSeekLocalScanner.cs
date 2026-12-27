@@ -66,7 +66,7 @@ public sealed class DeepSeekLocalScanner
                     {
                         Id = id,
                         Title = title,
-                        Provider = "deepseek",
+                        Provider = "dsh",
                         LatestActivity = ts,
                         Days = new List<CodexHistoryDay>
                         {
@@ -161,7 +161,7 @@ public sealed class DeepSeekLocalScanner
 
         var cost = new CostPayload
         {
-            Provider = "deepseek",
+            Provider = "dsh",
             Source = "native-local",
             UpdatedAt = DateTimeOffset.Now,
             CurrencyCode = "CNY",

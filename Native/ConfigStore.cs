@@ -101,6 +101,36 @@ public sealed class NativeConfigStore
         return overrides.TryGetValue(providerId, out var cfg) ? NativeHttp.CleanTrim(cfg.CookieHeader) : null;
     }
 
+    public string? GetPlatformToken(string providerId)
+    {
+        var overrides = ReadProviderConfigs();
+        return overrides.TryGetValue(providerId, out var cfg) ? NativeHttp.CleanTrim(cfg.PlatformToken) : null;
+    }
+
+    public string? SetPlatformToken(string providerId, string? token)
+    {
+        try
+        {
+            var cleaned = token?.Trim();
+            MutateProvider(providerId, node =>
+            {
+                if (string.IsNullOrEmpty(cleaned))
+                {
+                    node.Remove("platformToken");
+                }
+                else
+                {
+                    node["platformToken"] = cleaned;
+                }
+            });
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+    }
+
     public string? SetProviderEnabled(string providerId, bool enabled)
     {
         try
@@ -193,6 +223,7 @@ public sealed class NativeConfigStore
         public bool? Enabled { get; set; }
         public string? ApiKey { get; set; }
         public string? CookieHeader { get; set; }
+        public string? PlatformToken { get; set; }
         public string? AccentColor { get; set; }
     }
 
@@ -225,6 +256,7 @@ public sealed class NativeConfigStore
                         Enabled = NativeHttp.ReadBool(item, "enabled"),
                         ApiKey = NativeHttp.ReadString(item, "apiKey"),
                         CookieHeader = NativeHttp.ReadString(item, "cookieHeader"),
+                        PlatformToken = NativeHttp.ReadString(item, "platformToken"),
                         AccentColor = NativeHttp.ReadString(item, "accentColor"),
                     };
                 }
@@ -392,6 +424,21 @@ public sealed class NativeConfigStore
             SupportsAPIKey = true,
             DashboardURL = "https://platform.deepseek.com/usage",
             StatusLinkURL = "https://status.deepseek.com",
+        },
+        new ProviderCatalogEntry
+        {
+            Provider = "dsh",
+            CliName = "dsh",
+            DisplayName = "DeepSeek Harness (dsh)",
+            ShortDisplayName = "dsh",
+            Color = "#4F6DF5",
+            DefaultColor = "#4F6DF5",
+            IconResourceName = "ProviderIcon-deepseek",
+            SessionLabel = "Balance",
+            WeeklyLabel = "Balance",
+            BalanceOnly = true,
+            SupportsTokenCost = true,
+            DashboardURL = "https://platform.deepseek.com/usage",
         },
         new ProviderCatalogEntry
         {
