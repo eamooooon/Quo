@@ -8,17 +8,170 @@ using CodexBar.Windows.Data;
 
 namespace CodexBar.Windows.Native;
 
-/// Native C# scanner for DeepSeek Harness (`dsh`) local session JSONs under `~/.deepseek/sessions/*.json`.
+/// Native C# scanner for DeepSeek Harness (`dsh`):
+/// 1) Preview / DSH NEXT: `~/.dsh/storages/session_projcache/sessions/*.json`
+/// 2) Legacy CLI: `~/.deepseek/sessions/*.json`
 public sealed class DeepSeekLocalScanner
 {
     public sealed record ScanResult(CostPayload Cost, CodexHistory History);
 
     public ScanResult Scan()
     {
-        var sessionsDir = ResolveSessionsDir();
         var sessions = new List<CodexHistorySession>();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var dayAgg = new Dictionary<string, (long Tokens, double CostCny, Dictionary<string, (long Tokens, double CostCny)> Models)>(StringComparer.Ordinal);
 
+        void AddSession(
+            string id,
+            string? title,
+            string model,
+            long tokens,
+            long? cachedInputTokens,
+            double costCny,
+            DateTimeOffset ts)
+        {
+            if (tokens <= 0 || !seenIds.Add(id))
+            {
+                return;
+            }
+            var local = ts.ToLocalTime();
+            var dayKey = local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            sessions.Add(new CodexHistorySession
+            {
+                Id = id,
+                Title = title,
+                Provider = "dsh",
+                LatestActivity = ts,
+                Days = new List<CodexHistoryDay>
+                {
+                    new()
+                    {
+                        Day = dayKey,
+                        Tokens = tokens,
+                        CostUSD = costCny,
+                        CachedInputTokens = cachedInputTokens,
+                        Models = new List<LocalUsageDayModel>
+                        {
+                            new()
+                            {
+                                Model = model,
+                                TotalTokens = tokens,
+                                EstimatedCostUSD = costCny,
+                            },
+                        },
+                        Hours = new List<LocalUsageHour>
+                        {
+                            new()
+                            {
+                                Hour = local.Hour,
+                                Tokens = tokens,
+                                EstimatedCostUSD = costCny,
+                            },
+                        },
+                    },
+                },
+            });
+
+            if (!dayAgg.TryGetValue(dayKey, out var dAcc))
+            {
+                dAcc = (0, 0, new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase));
+            }
+            dAcc.Tokens += tokens;
+            dAcc.CostCny += costCny;
+            dAcc.Models.TryGetValue(model, out var mAcc);
+            mAcc.Tokens += tokens;
+            mAcc.CostCny += costCny;
+            dAcc.Models[model] = mAcc;
+            dayAgg[dayKey] = dAcc;
+        }
+
+        // 1. DSH NEXT / Preview (`~/.dsh/storages/session_projcache/sessions/*.json`)
+        var previewDir = ResolvePreviewSessionsDir();
+        if (Directory.Exists(previewDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(previewDir, "*.json", SearchOption.TopDirectoryOnly))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                    if (!doc.RootElement.TryGetProperty("record", out var rec) || rec.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+                    if (!rec.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    long uncachedIn = 0, output = 0, cacheRead = 0, cacheWrite = 0;
+                    if (TryGetRowVal(rows, "tokenUsage", out var tu)
+                        && tu.TryGetProperty("totals", out var totals)
+                        && totals.ValueKind == JsonValueKind.Object)
+                    {
+                        uncachedIn = NativeHttp.ReadInt64(totals, "uncachedInputTokens") ?? 0;
+                        output = NativeHttp.ReadInt64(totals, "outputTokens") ?? 0;
+                        cacheRead = NativeHttp.ReadInt64(totals, "cacheReadTokens") ?? 0;
+                        cacheWrite = NativeHttp.ReadInt64(totals, "cacheWriteTokens") ?? 0;
+                    }
+
+                    var totalTokens = uncachedIn + output + cacheRead + cacheWrite;
+                    if (totalTokens <= 0)
+                    {
+                        continue;
+                    }
+
+                    var id = Path.GetFileNameWithoutExtension(file);
+                    string? title = null;
+                    if (TryGetRowVal(rows, "title", out var titleVal) && titleVal.ValueKind == JsonValueKind.String)
+                    {
+                        title = titleVal.GetString()?.Trim();
+                    }
+                    if (string.IsNullOrEmpty(title)
+                        && TryGetRowVal(rows, "titleInput", out var ti)
+                        && ti.TryGetProperty("first", out var first)
+                        && first.ValueKind == JsonValueKind.Object)
+                    {
+                        title = NativeHttp.ReadString(first, "text");
+                    }
+
+                    var model = "deepseek";
+                    if (TryGetRowVal(rows, "modelSelection", out var ms)
+                        && ms.TryGetProperty("lastUsed", out var lastUsed)
+                        && lastUsed.ValueKind == JsonValueKind.Object)
+                    {
+                        model = NativeHttp.ReadString(lastUsed, "model") ?? model;
+                    }
+
+                    long? epochMs = null;
+                    if (TryGetRowVal(rows, "timeContext", out var tc))
+                    {
+                        epochMs = NativeHttp.ReadInt64(tc, "lastMessageTime", "lastInjectionTime");
+                    }
+                    if (epochMs is not > 0 && TryGetRowVal(rows, "sessionListMetadata", out var slm))
+                    {
+                        epochMs = NativeHttp.ReadInt64(slm, "lastPromptAt");
+                    }
+                    if (epochMs is not > 0 && rec.TryGetProperty("identity", out var ident) && ident.ValueKind == JsonValueKind.Object)
+                    {
+                        epochMs = NativeHttp.ReadInt64(ident, "createdAt");
+                    }
+
+                    var ts = epochMs is > 0
+                        ? DateTimeOffset.FromUnixTimeMilliseconds(epochMs.Value)
+                        : new DateTimeOffset(File.GetLastWriteTimeUtc(file), TimeSpan.Zero);
+
+                    var costCny = EstimateDeepSeekCostCny(uncachedIn, cacheRead, cacheWrite, output);
+                    AddSession(id, title, model, totalTokens, cacheRead > 0 ? cacheRead : null, costCny, ts);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        // 2. Legacy CLI (`~/.deepseek/sessions/*.json`)
+        var sessionsDir = ResolveLegacySessionsDir();
         if (Directory.Exists(sessionsDir))
         {
             foreach (var file in Directory.EnumerateFiles(sessionsDir, "*.json", SearchOption.TopDirectoryOnly))
@@ -47,6 +200,11 @@ public sealed class DeepSeekLocalScanner
                         var hw = NativeHttp.ReadDouble(costObj, "displayed_cost_high_water_cny") ?? 0;
                         costCny = Math.Max(sess + sub, hw);
                     }
+                    if (costCny <= 0 && tokens > 0)
+                    {
+                        // Conservative fallback estimate when legacy session leaves cost as 0.
+                        costCny = tokens / 1_000_000.0 * 2.0;
+                    }
 
                     var tsRaw = NativeHttp.ReadString(meta, "updated_at", "created_at");
                     DateTimeOffset ts;
@@ -59,55 +217,7 @@ public sealed class DeepSeekLocalScanner
                         ts = new DateTimeOffset(File.GetLastWriteTimeUtc(file), TimeSpan.Zero);
                     }
 
-                    var local = ts.ToLocalTime();
-                    var dayKey = local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-
-                    sessions.Add(new CodexHistorySession
-                    {
-                        Id = id,
-                        Title = title,
-                        Provider = "dsh",
-                        LatestActivity = ts,
-                        Days = new List<CodexHistoryDay>
-                        {
-                            new()
-                            {
-                                Day = dayKey,
-                                Tokens = tokens,
-                                CostUSD = costCny,
-                                Models = new List<LocalUsageDayModel>
-                                {
-                                    new()
-                                    {
-                                        Model = model,
-                                        TotalTokens = tokens,
-                                        EstimatedCostUSD = costCny,
-                                    },
-                                },
-                                Hours = new List<LocalUsageHour>
-                                {
-                                    new()
-                                    {
-                                        Hour = local.Hour,
-                                        Tokens = tokens,
-                                        EstimatedCostUSD = costCny,
-                                    },
-                                },
-                            },
-                        },
-                    });
-
-                    if (!dayAgg.TryGetValue(dayKey, out var dAcc))
-                    {
-                        dAcc = (0, 0, new Dictionary<string, (long, double)>(StringComparer.OrdinalIgnoreCase));
-                    }
-                    dAcc.Tokens += tokens;
-                    dAcc.CostCny += costCny;
-                    dAcc.Models.TryGetValue(model, out var mAcc);
-                    mAcc.Tokens += tokens;
-                    mAcc.CostCny += costCny;
-                    dAcc.Models[model] = mAcc;
-                    dayAgg[dayKey] = dAcc;
+                    AddSession(id, title, model, tokens, null, costCny, ts);
                 }
                 catch
                 {
@@ -182,7 +292,34 @@ public sealed class DeepSeekLocalScanner
         return new ScanResult(cost, history);
     }
 
-    private static string ResolveSessionsDir()
+    private static bool TryGetRowVal(JsonElement rows, string key, out JsonElement val)
+    {
+        if (rows.TryGetProperty(key, out var row)
+            && row.ValueKind == JsonValueKind.Object
+            && row.TryGetProperty("val", out val)
+            && val.ValueKind != JsonValueKind.Null
+            && val.ValueKind != JsonValueKind.Undefined)
+        {
+            return true;
+        }
+        val = default;
+        return false;
+    }
+
+    /// DeepSeek API CNY pricing (¥2/1M uncached input, ¥0.2/1M cache hit, ¥2/1M cache write, ¥3/1M output).
+    private static double EstimateDeepSeekCostCny(long uncachedIn, long cacheRead, long cacheWrite, long output) =>
+        (uncachedIn * 2.0 + cacheRead * 0.2 + cacheWrite * 2.0 + output * 3.0) / 1_000_000.0;
+
+    private static string ResolvePreviewSessionsDir()
+    {
+        var env = NativeHttp.CleanTrim(Environment.GetEnvironmentVariable("DSH_HOME"));
+        var home = !string.IsNullOrEmpty(env)
+            ? env
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dsh");
+        return Path.Combine(home, "storages", "session_projcache", "sessions");
+    }
+
+    private static string ResolveLegacySessionsDir()
     {
         var env = NativeHttp.CleanTrim(Environment.GetEnvironmentVariable("DEEPSEEK_HOME"));
         var home = !string.IsNullOrEmpty(env)
