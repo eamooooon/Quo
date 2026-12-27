@@ -319,6 +319,7 @@ public sealed class UsageStore
             return;
         }
         this.Payloads[payload.Provider] = payload;
+        ResetHistoryStore.RecordFromPayload(payload, payload.Account ?? payload.Usage?.AccountEmail ?? payload.Usage?.Identity?.AccountEmail);
         if (!string.IsNullOrEmpty(accountId))
         {
             this.accountPayloads[$"{payload.Provider}:{accountId}"] = payload;

@@ -135,6 +135,9 @@ public sealed class CodexResetCredit
 
     [JsonPropertyName("expires_at")]
     public DateTimeOffset? ExpiresAt { get; set; }
+
+    [JsonPropertyName("redeemed_at")]
+    public DateTimeOffset? RedeemedAt { get; set; }
 }
 
 public sealed class UsageSnapshot

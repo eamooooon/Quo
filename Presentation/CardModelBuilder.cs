@@ -701,7 +701,9 @@ public static class CardModelBuilder
         }
 
         // Hour-accurate weekly reset cycles:
-        // Current cycle: [cycleEndHour - 7d, cycleEndHour), Previous cycle: [cycleEndHour - 14d, cycleEndHour - 7d).
+        // Current cycle: [currentStart, cycleEndHour),
+        // Previous cycle: [prevObservedStart, currentStart) — falls back to [currentStart - 7d, currentStart)
+        // when no prior reset boundary has been observed yet.
         var resetLocal = resetAt.Value.ToLocalTime().DateTime;
         var cycleEndHour = new DateTime(resetLocal.Year, resetLocal.Month, resetLocal.Day, resetLocal.Hour, 0, 0);
         if (resetLocal.Minute >= 30)
@@ -709,7 +711,24 @@ public static class CardModelBuilder
             cycleEndHour = cycleEndHour.AddHours(1);
         }
         var currentStart = cycleEndHour.AddDays(-7);
-        var prevStart = cycleEndHour.AddDays(-14);
+
+        var accountKey = input.Payload?.Account ?? input.Payload?.Usage?.AccountEmail ?? input.Payload?.Usage?.Identity?.AccountEmail;
+        var prevObserved = CodexBar.Windows.Native.ResetHistoryStore.GetPreviousCycleStart(
+            input.Entry.Provider, accountKey, new DateTimeOffset(currentStart, TimeZoneInfo.Local.GetUtcOffset(currentStart)));
+        DateTime prevStart;
+        if (prevObserved.HasValue)
+        {
+            var pLocal = prevObserved.Value.ToLocalTime().DateTime;
+            prevStart = new DateTime(pLocal.Year, pLocal.Month, pLocal.Day, pLocal.Hour, 0, 0);
+            if (pLocal.Minute >= 30)
+            {
+                prevStart = prevStart.AddHours(1);
+            }
+        }
+        else
+        {
+            prevStart = cycleEndHour.AddDays(-14);
+        }
 
         long curTokens = 0, prevTokens = 0;
         double curCost = 0, prevCost = 0;

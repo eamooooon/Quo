@@ -270,12 +270,19 @@ public sealed class CodexApiClient
                     {
                         exp = parsed;
                     }
+                    DateTimeOffset? redeemed = null;
+                    var redStr = NativeHttp.ReadString(item, "redeemed_at");
+                    if (!string.IsNullOrEmpty(redStr) && DateTimeOffset.TryParse(redStr, out var parsedRed))
+                    {
+                        redeemed = parsedRed;
+                    }
                     list.Add(new CodexResetCredit
                     {
                         Id = NativeHttp.ReadString(item, "id") ?? "",
                         Status = NativeHttp.ReadString(item, "status"),
                         Title = NativeHttp.ReadString(item, "title"),
                         ExpiresAt = exp,
+                        RedeemedAt = redeemed,
                     });
                 }
             }
