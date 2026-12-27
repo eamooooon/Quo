@@ -50,6 +50,9 @@ public sealed class MenuWindow : Window
         this.ShowInTaskbar = false;
         this.Topmost = true;
         this.ShowActivated = true;
+        this.WindowStartupLocation = WindowStartupLocation.Manual;
+        this.Left = -10000;
+        this.Top = -10000;
         this.SizeToContent = SizeToContent.Height;
         this.Width = MenuElements.MenuWidth + (WindowEffects.SupportsSystemBackdrop ? 0 : 2) + Shadow * 2;
         this.UseLayoutRounding = true;
@@ -189,15 +192,28 @@ public sealed class MenuWindow : Window
     public string SourceKey { get; private set; } = AppController.MergedIconKey;
 
     private Palette palette = Palette.Current;
+    private (IntPtr Handle, bool IsDark, int Opacity)? appliedMaterial;
 
-    private void ApplyMaterial()
+    private void ApplyMaterial(bool force = false)
     {
         this.palette = Palette.Current;
         this.chrome.Apply(this.palette);
-        if (WindowEffects.SupportsSystemBackdrop)
+        if (!WindowEffects.SupportsSystemBackdrop)
         {
-            WindowEffects.ApplyAcrylic(this, this.palette.IsDark);
+            return;
         }
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero)
+        {
+            return;
+        }
+        var key = (handle, this.palette.IsDark, WindowEffects.PanelOpacityPercent);
+        if (!force && this.appliedMaterial == key)
+        {
+            return;
+        }
+        this.appliedMaterial = key;
+        WindowEffects.ApplyAcrylic(this, this.palette.IsDark);
     }
 
     public void ShowFor(string sourceKey, Rect? iconRect)
@@ -206,16 +222,25 @@ public sealed class MenuWindow : Window
         this.anchor = iconRect;
         this.Rebuild();
         this.suppressDeactivate = true;
-        this.Show();
+        var wasVisible = this.IsVisible;
+        if (!wasVisible)
+        {
+            // Keep invisible while WPF lays out and positions the window so the first frame never jumps.
+            this.Opacity = 0;
+            this.Show();
+        }
         this.UpdateLayout();
         this.Position();
+        this.ApplyMaterial(force: !wasVisible);
+        if (!wasVisible)
+        {
+            this.Opacity = 1;
+        }
         this.Activate();
         if (new System.Windows.Interop.WindowInteropHelper(this).Handle is var handle && handle != IntPtr.Zero)
         {
             NativeMethods.SetForegroundWindow(handle);
         }
-        this.ApplyMaterial();
-        this.Dispatcher.BeginInvoke(this.ApplyMaterial, System.Windows.Threading.DispatcherPriority.Render);
         this.suppressDeactivate = false;
     }
 
@@ -286,6 +311,23 @@ public sealed class MenuWindow : Window
             this.Top = top;
             return;
         }
+        // Combine move + resize into one SetWindowPos when DPI already matches to avoid double DWM Acrylic recomposition.
+        var currentDpi = NativeMethods.GetDpiForWindow(handle);
+        var currentScale = currentDpi > 0 ? currentDpi / 96.0 : this.DpiScale();
+        var totalWidth = width + Shadow * 2;
+        var totalHeight = height + Shadow * 2;
+        if (Math.Abs(currentScale - scale) < 0.001)
+        {
+            NativeMethods.SetWindowPos(
+                handle,
+                IntPtr.Zero,
+                (int)Math.Round(left * scale),
+                (int)Math.Round(top * scale),
+                (int)Math.Round(totalWidth * scale),
+                (int)Math.Round(totalHeight * scale),
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+            return;
+        }
         // Moving first lets Windows switch the window's DPI synchronously; the size then uses the DPI it landed on.
         NativeMethods.SetWindowPos(
             handle,
@@ -295,7 +337,7 @@ public sealed class MenuWindow : Window
             0,
             0,
             NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
-        this.FitPixelSize(handle, width + Shadow * 2, height + Shadow * 2);
+        this.FitPixelSize(handle, totalWidth, totalHeight);
     }
 
     /// A layered window keeps a stale pixel size across a DPI change (WPF scales it by the DPI ratio from the
@@ -512,8 +554,8 @@ public sealed class MenuWindow : Window
                 this.controller.SelectedProvider = key;
             }
             this.CloseSubmenu();
-            this.controller.UpdateTrayIcons();
             this.RebuildIfVisible();
+            this.Dispatcher.BeginInvoke(this.controller.UpdateTrayIcons, System.Windows.Threading.DispatcherPriority.Background);
         }));
         this.content.Children.Add(MenuElements.Separator(palette));
     }
@@ -531,8 +573,8 @@ public sealed class MenuWindow : Window
             row.MouseLeftButtonUp += (_, _) =>
             {
                 this.controller.SelectedProvider = entry.Provider;
-                this.controller.UpdateTrayIcons();
                 this.RebuildIfVisible();
+                this.Dispatcher.BeginInvoke(this.controller.UpdateTrayIcons, System.Windows.Threading.DispatcherPriority.Background);
             };
             this.content.Children.Add(row);
             this.content.Children.Add(MenuElements.Separator(palette));

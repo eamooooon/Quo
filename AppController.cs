@@ -67,9 +67,13 @@ public sealed class AppController : IDisposable
         }
         set
         {
+            if (this.Settings.SelectedMenuProvider == value && !this.Settings.MergedMenuLastSelectedWasOverview)
+            {
+                return;
+            }
             this.Settings.SelectedMenuProvider = value;
             this.Settings.MergedMenuLastSelectedWasOverview = false;
-            this.Settings.Save();
+            _ = System.Threading.Tasks.Task.Run(() => this.Settings.Save());
         }
     }
 
@@ -78,8 +82,12 @@ public sealed class AppController : IDisposable
         get => this.Settings.MergedMenuLastSelectedWasOverview && this.Store.EnabledProviders().Count > 1;
         set
         {
+            if (this.Settings.MergedMenuLastSelectedWasOverview == value)
+            {
+                return;
+            }
             this.Settings.MergedMenuLastSelectedWasOverview = value;
-            this.Settings.Save();
+            _ = System.Threading.Tasks.Task.Run(() => this.Settings.Save());
         }
     }
 

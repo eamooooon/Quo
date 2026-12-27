@@ -15,25 +15,30 @@ namespace CodexBar.Windows.Presentation;
 public static class ProviderIcons
 {
     private static readonly ConcurrentDictionary<string, (Geometry Geometry, Rect ViewBox)?> Cache = new();
+    private static readonly ConcurrentDictionary<(string Name, uint Argb), ImageSource?> TemplateCache = new();
 
     public static string Directory => Path.Combine(AppContext.BaseDirectory, "Resources", "ProviderIcons");
 
     public static ImageSource? Template(string iconResourceName, Color color)
     {
-        var shape = Load(iconResourceName);
-        if (shape == null)
+        var argb = ((uint)color.A << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+        return TemplateCache.GetOrAdd((iconResourceName, argb), key =>
         {
-            return null;
-        }
-        var group = new DrawingGroup();
-        group.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(shape.Value.ViewBox)));
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        group.Children.Add(new GeometryDrawing(brush, null, shape.Value.Geometry));
-        group.Freeze();
-        var image = new DrawingImage(group);
-        image.Freeze();
-        return image;
+            var shape = Load(key.Name);
+            if (shape == null)
+            {
+                return null;
+            }
+            var group = new DrawingGroup();
+            group.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(shape.Value.ViewBox)));
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            group.Children.Add(new GeometryDrawing(brush, null, shape.Value.Geometry));
+            group.Freeze();
+            var image = new DrawingImage(group);
+            image.Freeze();
+            return image;
+        });
     }
 
     public static (Geometry Geometry, Rect ViewBox)? Load(string iconResourceName) =>

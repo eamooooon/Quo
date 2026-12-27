@@ -222,10 +222,16 @@ public static class CardView
             Margin = new Thickness(0, 6, 0, 0),
         });
 
+        if (!compact && metric.MetaText is { } meta)
+        {
+            var metaBlock = MenuElements.Text(meta, Typography.Footnote, palette.Secondary);
+            metaBlock.Margin = new Thickness(0, 5, 0, 0);
+            row.Children.Add(metaBlock);
+        }
         if (!compact && metric.DetailText is { } detail)
         {
             var detailBlock = MenuElements.Text(detail, Typography.Footnote, palette.Secondary);
-            detailBlock.Margin = new Thickness(0, 6, 0, 0);
+            detailBlock.Margin = new Thickness(0, 4, 0, 0);
             row.Children.Add(detailBlock);
         }
         return row;
