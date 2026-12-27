@@ -151,7 +151,8 @@ public sealed class AppController : IDisposable
             this.UpdateTrayIcons();
             icon = this.icons.Values.FirstOrDefault();
         }
-        icon?.ShowBalloon("Quo", L("windows_test_notification_body"), warning: false);
+        var body = L("windows_test_notification_body");
+        ToastNotifications.Show("Quo", body, () => icon?.ShowBalloon("Quo", body, warning: false));
     }
 
     private readonly Dictionary<string, string> alertedAmountKeys = new();
@@ -257,10 +258,9 @@ public sealed class AppController : IDisposable
                     var icon = this.icons.TryGetValue(entry.Provider, out var specific)
                         ? specific
                         : this.icons.Values.FirstOrDefault();
-                    icon?.ShowBalloon(
-                        L("windows_balance_alert_title", entry.DisplayName),
-                        L("windows_balance_alert_body", UsageFormatter.CurrencyString(currentBal, currency), UsageFormatter.CurrencyString(minBal, currency)),
-                        warning: true);
+                    var title = L("windows_balance_alert_title", entry.DisplayName);
+                    var body = L("windows_balance_alert_body", UsageFormatter.CurrencyString(currentBal, currency), UsageFormatter.CurrencyString(minBal, currency));
+                    ToastNotifications.Show(title, body, () => icon?.ShowBalloon(title, body, warning: true));
                 }
             }
             else
@@ -283,10 +283,9 @@ public sealed class AppController : IDisposable
                     var icon = this.icons.TryGetValue(entry.Provider, out var specific)
                         ? specific
                         : this.icons.Values.FirstOrDefault();
-                    icon?.ShowBalloon(
-                        L("windows_spend_alert_title", entry.DisplayName),
-                        L("windows_spend_alert_body", UsageFormatter.CurrencyString(todaySpend, currency), UsageFormatter.CurrencyString(maxSpend, currency)),
-                        warning: true);
+                    var title = L("windows_spend_alert_title", entry.DisplayName);
+                    var body = L("windows_spend_alert_body", UsageFormatter.CurrencyString(todaySpend, currency), UsageFormatter.CurrencyString(maxSpend, currency));
+                    ToastNotifications.Show(title, body, () => icon?.ShowBalloon(title, body, warning: true));
                 }
             }
             else
@@ -331,10 +330,9 @@ public sealed class AppController : IDisposable
         var icon = this.icons.TryGetValue(entry.Provider, out var specific)
             ? specific
             : this.icons.Values.FirstOrDefault();
-        icon?.ShowBalloon(
-            L("windows_quota_alert_title", entry.DisplayName),
-            L("windows_quota_alert_body", L(label), remaining, breached),
-            warning: true);
+        var title = L("windows_quota_alert_title", entry.DisplayName);
+        var body = L("windows_quota_alert_body", L(label), remaining, breached);
+        ToastNotifications.Show(title, body, () => icon?.ShowBalloon(title, body, warning: true));
     }
 
     public void ApplyLanguage()
