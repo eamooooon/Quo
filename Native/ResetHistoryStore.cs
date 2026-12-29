@@ -157,10 +157,27 @@ public static class ResetHistoryStore
                 if (usedPct.HasValue)
                 {
                     var clamped = Math.Clamp(usedPct.Value, 0, 100);
-                    if (!usedMap.TryGetValue(canonicalSec, out var prev) || clamped > prev + 0.05)
+                    // Detect mid-cycle quota refill/reset when the server keeps the same ResetsAt timestamp
+                    // but UsedPercent drops sharply (e.g. 76.8% -> 5%).
+                    var latestStart = list.Count > 0 ? list[^1] : canonicalSec;
+                    if (usedMap.TryGetValue(latestStart, out var prevPeak) && prevPeak - clamped >= 15.0)
                     {
-                        usedMap[canonicalSec] = clamped;
-                        changed = true;
+                        var resetNowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        if (Math.Abs(resetNowSec - latestStart) > (long)DedupeWindow.TotalSeconds)
+                        {
+                            list.Add(resetNowSec);
+                            usedMap[resetNowSec] = clamped;
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        var activeSec = latestStart >= canonicalSec ? latestStart : canonicalSec;
+                        if (!usedMap.TryGetValue(activeSec, out var prev) || clamped > prev + 0.05)
+                        {
+                            usedMap[activeSec] = clamped;
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -330,6 +347,36 @@ public static class ResetHistoryStore
             foreach (var sec in list)
             {
                 if (sec < cutoff)
+                {
+                    best = sec;
+                }
+            }
+            return best.HasValue ? DateTimeOffset.FromUnixTimeSeconds(best.Value) : null;
+        }
+    }
+
+    /// Returns the latest observed cycle start falling after `nominalStart` and before `cycleEnd` (mid-cycle reset),
+    /// or null if no mid-cycle reset was observed within this window.
+    public static DateTimeOffset? GetLatestCycleStartInWindow(
+        string provider,
+        string? account,
+        DateTimeOffset nominalStart,
+        DateTimeOffset cycleEnd)
+    {
+        lock (FileLock)
+        {
+            var file = LoadUnlocked();
+            var key = MakeKey(provider, account);
+            if (!file.StartsByKey.TryGetValue(key, out var list) || list.Count == 0)
+            {
+                return null;
+            }
+            var minSec = nominalStart.ToUnixTimeSeconds() + (long)DedupeWindow.TotalSeconds;
+            var maxSec = cycleEnd.ToUnixTimeSeconds();
+            long? best = null;
+            foreach (var sec in list)
+            {
+                if (sec > minSec && sec <= maxSec)
                 {
                     best = sec;
                 }

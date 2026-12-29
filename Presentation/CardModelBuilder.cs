@@ -853,11 +853,30 @@ public static class CardModelBuilder
         {
             cycleEndHour = cycleEndHour.AddHours(1);
         }
-        var currentStart = cycleEndHour.AddDays(-7);
+        var nominalStart = cycleEndHour.AddDays(-7);
 
         var accountKey = input.Payload?.Account ?? input.Payload?.Usage?.AccountEmail ?? input.Payload?.Usage?.Identity?.AccountEmail;
+        var nominalStartOffset = new DateTimeOffset(nominalStart, TimeZoneInfo.Local.GetUtcOffset(nominalStart));
+        var cycleEndOffset = new DateTimeOffset(cycleEndHour, TimeZoneInfo.Local.GetUtcOffset(cycleEndHour));
+        var midCycleReset = CodexBar.Windows.Native.ResetHistoryStore.GetLatestCycleStartInWindow(
+            input.Entry.Provider, accountKey, nominalStartOffset, cycleEndOffset);
+
+        DateTime currentStart;
+        DateTimeOffset currentStartOffset;
+        if (midCycleReset.HasValue)
+        {
+            var mLocal = midCycleReset.Value.ToLocalTime().DateTime;
+            currentStart = new DateTime(mLocal.Year, mLocal.Month, mLocal.Day, mLocal.Hour, 0, 0);
+            currentStartOffset = midCycleReset.Value;
+        }
+        else
+        {
+            currentStart = nominalStart;
+            currentStartOffset = nominalStartOffset;
+        }
+
         var prevObserved = CodexBar.Windows.Native.ResetHistoryStore.GetPreviousCycleStart(
-            input.Entry.Provider, accountKey, new DateTimeOffset(currentStart, TimeZoneInfo.Local.GetUtcOffset(currentStart)));
+            input.Entry.Provider, accountKey, currentStartOffset);
         DateTime prevStart;
         if (prevObserved.HasValue)
         {
