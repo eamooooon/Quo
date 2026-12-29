@@ -220,6 +220,16 @@ internal static class WindowsStrings
         ["windows_balance_alert_body"] = ("Balance %@ has dropped below %@.", "当前余额 %@，已低于预警金额 %@。", "目前餘額 %@，已低於預警金額 %@。"),
         ["windows_spend_alert_title"] = ("%@ daily spend alert", "%@ 今日消费提醒", "%@ 今日消費提醒"),
         ["windows_spend_alert_body"] = ("Today's spend %@ has reached %@.", "今日已消费 %@，已达到预警金额 %@。", "今日已消費 %@，已達到預警金額 %@。"),
+        ["windows_tab_accounts"] = ("Accounts", "账号", "帳號"),
+        ["windows_accounts_refresh_all"] = ("Refresh all quotas", "刷新全部额度", "重新整理全部額度"),
+        ["windows_accounts_total_summary"] = ("%d accounts across %d providers", "共 %d 个账号 · 覆盖 %d 个提供商", "共 %d 個帳號 · 涵蓋 %d 個提供商"),
+        ["windows_accounts_none_yet"] = ("No accounts added yet. Open any provider below to sign in or add an API key.", "暂未添加任何账号。可在下方提供商页面登录或添加 API Key。", "尚未新增任何帳號。可在下方提供商頁面登入或新增 API 金鑰。"),
+        ["windows_accounts_not_fetched"] = ("Quota not fetched yet — click Refresh to load.", "尚未拉取额度，点击刷新获取。", "尚未取得額度，點擊重新整理載入。"),
+        ["windows_accounts_manage"] = ("Manage", "管理", "管理"),
+        ["windows_account_codex_imported"] = ("Imported Codex account: %@", "已导入 Codex 账号：%@", "已匯入 Codex 帳號：%@"),
+        ["windows_account_codex_not_found"] = ("No logged-in Codex CLI account found in ~/.codex/auth.json.", "未在 ~/.codex/auth.json 中检测到已登录的 Codex 账号。", "未在 ~/.codex/auth.json 中偵測到已登入的 Codex 帳號。"),
+        ["windows_account_key_required"] = ("Please enter an API Key first.", "请先输入 API Key。", "請先輸入 API 金鑰。"),
+        ["windows_account_cookie_required"] = ("Please enter a Cookie header first.", "请先输入 Cookie。", "請先輸入 Cookie。"),
     };
 
     public static bool TryGet(string languageCode, string key, out string value)

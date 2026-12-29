@@ -95,6 +95,8 @@ public sealed class UsageStore
 
     public bool IsRefreshingCost { get; private set; }
 
+    public bool IsRefreshingAllAccounts { get; private set; }
+
     public IReadOnlyList<ProviderCatalogEntry> EnabledProviders() =>
         this.Catalog.Where(entry => entry.Enabled).ToList();
 
@@ -354,29 +356,118 @@ public sealed class UsageStore
 
     private async Task<(ProviderPayload Payload, string? AccountId)> FetchNativeUsageSingleAsync(string provider)
     {
-        using var cts = new CancellationTokenSource(UsageTimeout);
         var active = this.accounts.GetActiveAccount(provider);
-        ProviderPayload payload = provider switch
+        var payload = await this.FetchNativeUsageForAccountAsync(provider, active);
+        return (payload, active?.Id);
+    }
+
+    private async Task<ProviderPayload> FetchNativeUsageForAccountAsync(string provider, AccountStore.ProviderAccount? account)
+    {
+        using var cts = new CancellationTokenSource(UsageTimeout);
+        return provider switch
         {
-            "codex" => await this.codexApi.FetchAsync(active, this.accounts, cts.Token),
-            "antigravity" => await this.antigravityApi.FetchAsync(active, this.accounts, cts.Token),
-            "cursor" => await this.cursorApi.FetchStatusAsync(active, cts.Token),
-            "deepseek" => await this.deepSeekApi.FetchAsync(active, cts.Token, "deepseek"),
-            "dsh" => await this.deepSeekApi.FetchAsync(active, cts.Token, "dsh"),
+            "codex" => await this.codexApi.FetchAsync(account, this.accounts, cts.Token),
+            "antigravity" => await this.antigravityApi.FetchAsync(account, this.accounts, cts.Token),
+            "cursor" => await this.cursorApi.FetchStatusAsync(account, cts.Token),
+            "deepseek" => await this.deepSeekApi.FetchAsync(account, cts.Token, "deepseek"),
+            "dsh" => await this.deepSeekApi.FetchAsync(account, cts.Token, "dsh"),
             "claude" => await this.oauthProviders.FetchClaudeAsync(cts.Token),
             "gemini" => await this.oauthProviders.FetchGeminiAsync(cts.Token),
-            "copilot" => await this.oauthProviders.FetchCopilotAsync(active, cts.Token),
-            "openrouter" => await this.apiKeyProviders.FetchOpenRouterAsync(active, cts.Token),
-            "kimi" => await this.apiKeyProviders.FetchKimiAsync(active, cts.Token),
-            "minimax" => await this.apiKeyProviders.FetchMiniMaxAsync(active, cts.Token),
-            "zai" => await this.apiKeyProviders.FetchZaiAsync(active, cts.Token),
+            "copilot" => await this.oauthProviders.FetchCopilotAsync(account, cts.Token),
+            "openrouter" => await this.apiKeyProviders.FetchOpenRouterAsync(account, cts.Token),
+            "kimi" => await this.apiKeyProviders.FetchKimiAsync(account, cts.Token),
+            "minimax" => await this.apiKeyProviders.FetchMiniMaxAsync(account, cts.Token),
+            "zai" => await this.apiKeyProviders.FetchZaiAsync(account, cts.Token),
             _ => new ProviderPayload
             {
                 Provider = provider,
                 Error = new ProviderErrorPayload { Code = 1, Message = $"Provider '{provider}' is not yet supported in native mode." },
             },
         };
-        return (payload, active?.Id);
+    }
+
+    public ProviderPayload? PayloadForAccount(string provider, string accountId)
+    {
+        if (this.accountPayloads.TryGetValue($"{provider}:{accountId}", out var payload))
+        {
+            return payload;
+        }
+        if (string.Equals(this.accounts.GetActiveAccountId(provider), accountId, StringComparison.OrdinalIgnoreCase))
+        {
+            return this.Payload(provider);
+        }
+        return null;
+    }
+
+    public async Task RefreshAccountAsync(string provider, string accountId)
+    {
+        var acc = this.accounts.GetAccounts(provider).FirstOrDefault(a => string.Equals(a.Id, accountId, StringComparison.OrdinalIgnoreCase));
+        if (acc == null)
+        {
+            return;
+        }
+        try
+        {
+            var payload = await this.FetchNativeUsageForAccountAsync(provider, acc);
+            this.accountPayloads[$"{provider}:{acc.Id}"] = payload;
+            if (string.Equals(this.accounts.GetActiveAccountId(provider), acc.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                this.ApplyUsagePayload(payload, acc.Id);
+            }
+            this.SaveStateSnapshot();
+            this.NotifyChanged();
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+        }
+    }
+
+    public async Task RefreshAllAccountsAsync()
+    {
+        if (this.IsRefreshingAllAccounts)
+        {
+            return;
+        }
+        this.IsRefreshingAllAccounts = true;
+        this.NotifyChanged();
+        try
+        {
+            this.accounts.EnsureSeededFromDisk(this.configStore);
+            var tasks = new List<Task<(string Provider, string AccountId, ProviderPayload Payload)>>();
+            foreach (var entry in this.Catalog)
+            {
+                var accs = this.accounts.GetAccounts(entry.Provider);
+                foreach (var acc in accs)
+                {
+                    var p = entry.Provider;
+                    var a = acc;
+                    tasks.Add(Task.Run(async () => (p, a.Id, await this.FetchNativeUsageForAccountAsync(p, a))));
+                }
+            }
+            if (tasks.Count > 0)
+            {
+                var results = await Task.WhenAll(tasks);
+                foreach (var (provider, accountId, payload) in results)
+                {
+                    this.accountPayloads[$"{provider}:{accountId}"] = payload;
+                    if (string.Equals(this.accounts.GetActiveAccountId(provider), accountId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        this.ApplyUsagePayload(payload, accountId);
+                    }
+                }
+                this.SaveStateSnapshot();
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+        }
+        finally
+        {
+            this.IsRefreshingAllAccounts = false;
+            this.NotifyChanged();
+        }
     }
 
     private void ApplyUsagePayload(ProviderPayload payload, string? accountId = null)
@@ -933,6 +1024,7 @@ public sealed class UsageStore
         public int Version { get; set; } = 1;
         public List<ProviderCatalogEntry>? Catalog { get; set; }
         public Dictionary<string, ProviderPayload>? Payloads { get; set; }
+        public Dictionary<string, ProviderPayload>? AccountPayloads { get; set; }
         public Dictionary<string, CostPayload>? Costs { get; set; }
         public DateTimeOffset? LastRefresh { get; set; }
     }
@@ -957,6 +1049,13 @@ public sealed class UsageStore
                         foreach (var (k, v) in snapshot.Payloads)
                         {
                             this.Payloads[k] = v;
+                        }
+                    }
+                    if (snapshot.AccountPayloads != null)
+                    {
+                        foreach (var (k, v) in snapshot.AccountPayloads)
+                        {
+                            this.accountPayloads[k] = v;
                         }
                     }
                     if (snapshot.Costs != null)
@@ -1005,6 +1104,7 @@ public sealed class UsageStore
                 Version = 1,
                 Catalog = this.Catalog.ToList(),
                 Payloads = new Dictionary<string, ProviderPayload>(this.Payloads),
+                AccountPayloads = new Dictionary<string, ProviderPayload>(this.accountPayloads),
                 Costs = new Dictionary<string, CostPayload>(this.Costs),
                 LastRefresh = this.LastRefresh,
             };
