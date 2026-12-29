@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -25,7 +26,9 @@ public static class CardView
         bool compact = false,
         System.Action<System.DateTime?, System.DateTime?>? openUsageDetails = null,
         System.Action<string>? changeUsageScope = null,
-        System.Action<TokenActivityGrid>? onActivityGridCreated = null)
+        System.Action<TokenActivityGrid>? onActivityGridCreated = null,
+        bool animateEntrance = false,
+        List<FrameworkElement>? staggerTargets = null)
     {
         var root = new StackPanel
         {
@@ -38,7 +41,9 @@ public static class CardView
         };
         var content = new StackPanel { Margin = new Thickness(HorizontalPadding, 0, HorizontalPadding, 0) };
         root.Children.Add(content);
-        content.Children.Add(Header(model, palette));
+        var headerEl = Header(model, palette);
+        staggerTargets?.Add(headerEl);
+        content.Children.Add(headerEl);
 
         if (!model.HasDetails)
         {
@@ -55,33 +60,40 @@ public static class CardView
 
         var sections = new StackPanel();
         content.Children.Add(sections);
-        void AddSection(FrameworkElement element)
+        void AddSection(FrameworkElement element, bool registerStagger = true)
         {
             if (sections.Children.Count > 0)
             {
                 element.Margin = new Thickness(0, 12, 0, 0);
             }
             sections.Children.Add(element);
+            if (registerStagger)
+            {
+                staggerTargets?.Add(element);
+            }
         }
         void AddDivider()
         {
             if (sections.Children.Count > 0)
             {
-                AddSection(MenuElements.Divider(palette));
+                AddSection(MenuElements.Divider(palette), registerStagger: false);
             }
         }
 
         if (model.HasUsageContent)
         {
             var usage = new StackPanel();
+            var metricIdx = 0;
             foreach (var metric in model.Metrics)
             {
-                var row = MetricRow(metric, model.ProgressColor, palette, compact);
+                var row = MetricRow(metric, model.ProgressColor, palette, compact, animateEntrance, 55 + metricIdx * 45);
                 if (usage.Children.Count > 0)
                 {
                     row.Margin = new Thickness(0, 12, 0, 0);
                 }
                 usage.Children.Add(row);
+                staggerTargets?.Add(row);
+                metricIdx++;
             }
             if (model.LimitResetCredits is { } resetCredits)
             {
@@ -94,14 +106,19 @@ public static class CardView
                 var block = LimitResetCredits(resetCredits, palette);
                 block.Margin = new Thickness(0, usage.Children.Count > 0 ? 12 : 0, 0, 0);
                 usage.Children.Add(block);
+                staggerTargets?.Add(block);
             }
             if (model.Placeholder != null)
             {
-                usage.Children.Add(MenuElements.Text(model.Placeholder, Typography.Subheadline, palette.Secondary));
+                var ph = MenuElements.Text(model.Placeholder, Typography.Subheadline, palette.Secondary);
+                usage.Children.Add(ph);
+                staggerTargets?.Add(ph);
             }
             foreach (var note in model.UsageNotes)
             {
-                usage.Children.Add(MenuElements.Text(note, Typography.Footnote, palette.Secondary, wrapping: TextWrapping.Wrap, maxLines: 2));
+                var noteEl = MenuElements.Text(note, Typography.Footnote, palette.Secondary, wrapping: TextWrapping.Wrap, maxLines: 2);
+                usage.Children.Add(noteEl);
+                staggerTargets?.Add(noteEl);
             }
             if (!compact && model.ResetBanner is { } banner)
             {
@@ -111,6 +128,7 @@ public static class CardView
                     bannerEl.Margin = new Thickness(0, 10, 0, 0);
                 }
                 usage.Children.Add(bannerEl);
+                staggerTargets?.Add(bannerEl);
             }
             if (!compact && model.InlineDashboard != null)
             {
@@ -120,8 +138,9 @@ public static class CardView
                     dashboard.Margin = new Thickness(0, 12, 0, 0);
                 }
                 usage.Children.Add(dashboard);
+                staggerTargets?.Add(dashboard);
             }
-            AddSection(usage);
+            AddSection(usage, registerStagger: false);
         }
 
         if (!compact)
@@ -143,7 +162,7 @@ public static class CardView
             if (model.ProviderCost != null)
             {
                 AddDivider();
-                AddSection(ProviderCost(model.ProviderCost, model.ProgressColor, palette));
+                AddSection(ProviderCost(model.ProviderCost, model.ProgressColor, palette, animateEntrance));
             }
             if (model.TokenUsage != null)
             {
@@ -194,7 +213,13 @@ public static class CardView
     }
 
     /// `MetricRow` + `MetricRowHeader` (MenuCardMetricRow.swift, UsageMenuCardHeaderAndUsageSectionView.swift).
-    private static FrameworkElement MetricRow(MetricModel metric, Color tint, Palette palette, bool compact)
+    private static FrameworkElement MetricRow(
+        MetricModel metric,
+        Color tint,
+        Palette palette,
+        bool compact,
+        bool animateBar = false,
+        int barDelayMs = 0)
     {
         var row = new StackPanel();
         if (metric.StatusText != null)
@@ -228,6 +253,8 @@ public static class CardView
             PacePercent = metric.PacePercent,
             PaceOnTop = metric.PaceOnTop,
             WarningMarkerPercents = metric.WarningMarkerPercents,
+            AnimateOnLoad = animateBar,
+            AnimationDelayMs = barDelayMs,
             Margin = new Thickness(0, 6, 0, 0),
         });
 
@@ -357,7 +384,7 @@ public static class CardView
     }
 
     /// `ProviderCostContent` (MenuCardView+Costs.swift).
-    private static FrameworkElement ProviderCost(ProviderCostSectionModel section, Color tint, Palette palette)
+    private static FrameworkElement ProviderCost(ProviderCostSectionModel section, Color tint, Palette palette, bool animateBar = false)
     {
         if (section.InlineValue)
         {
@@ -389,6 +416,8 @@ public static class CardView
                 Percent = percent,
                 Tint = tint,
                 Track = palette.ProgressTrack,
+                AnimateOnLoad = animateBar,
+                AnimationDelayMs = 95,
                 Margin = new Thickness(0, 6, 0, 0),
             });
         }

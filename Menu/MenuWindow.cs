@@ -29,7 +29,11 @@ public sealed class MenuWindow : Window
     private Rect? anchor;
     private bool suppressDeactivate;
     private bool warmedUp;
-    private readonly TranslateTransform contentShift = new();
+    private string? activeSwitcherKey;
+    private string? previousSwitcherKey;
+    private int pendingSlideDirection;
+    private FrameworkElement? activeCardHost;
+    private List<FrameworkElement> activeStaggerTargets = new();
 
     public MenuWindow(AppController controller)
     {
@@ -63,7 +67,6 @@ public sealed class MenuWindow : Window
         this.Height = 320;
         this.UseLayoutRounding = true;
         this.Title = "Quo";
-        this.content.RenderTransform = this.contentShift;
         this.scroller = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
@@ -260,9 +263,11 @@ public sealed class MenuWindow : Window
     {
         this.SourceKey = sourceKey;
         this.anchor = iconRect;
-        this.Rebuild();
-        this.suppressDeactivate = true;
         var wasVisible = this.IsVisible;
+        this.pendingSlideDirection = 0;
+        this.previousSwitcherKey = null;
+        this.Rebuild(animate: !wasVisible);
+        this.suppressDeactivate = true;
         var (targetHeight, needsScroll) = this.MeasureTargetHeight();
         this.scroller.VerticalScrollBarVisibility = needsScroll ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
         if (!wasVisible)
@@ -280,7 +285,7 @@ public sealed class MenuWindow : Window
         if (!wasVisible)
         {
             this.Opacity = 1;
-            this.AnimateContentTransition(4);
+            this.PlayCardTransition(direction: 0);
         }
         this.Activate();
         if (new System.Windows.Interop.WindowInteropHelper(this).Handle is var handle && handle != IntPtr.Zero)
@@ -295,9 +300,8 @@ public sealed class MenuWindow : Window
         // Rebuilding would detach the row that owns an open submenu.
         if (this.IsVisible && this.submenu?.IsVisible != true)
         {
-            var prevHeight = this.ActualHeight > 0 ? this.ActualHeight : this.Height;
             var offset = animate ? 0 : this.scroller.VerticalOffset;
-            this.Rebuild();
+            this.Rebuild(animate);
             this.UpdateLayout();
             this.scroller.ScrollToVerticalOffset(offset);
             var (targetHeight, needsScroll) = this.MeasureTargetHeight();
@@ -306,26 +310,26 @@ public sealed class MenuWindow : Window
             this.PositionImmediate(targetHeight);
             if (animate)
             {
-                var delta = targetHeight - prevHeight;
-                var startY = Math.Abs(delta) < 1 ? 0 : (delta > 0 ? 5 : -5);
-                this.AnimateContentTransition(startY);
+                this.PlayCardTransition(this.pendingSlideDirection);
+                this.pendingSlideDirection = 0;
             }
         }
     }
 
-    private void AnimateContentTransition(double startOffsetY)
+    private void PlayCardTransition(int direction)
     {
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var duration = TimeSpan.FromMilliseconds(135);
-        this.content.BeginAnimation(OpacityProperty, new DoubleAnimation(0.68, 1.0, duration) { EasingFunction = ease });
-        if (Math.Abs(startOffsetY) > 0.1)
+        if (this.activeCardHost != null)
         {
-            this.contentShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startOffsetY, 0, duration) { EasingFunction = ease });
+            Motion.PlayDirectionalSlide(this.activeCardHost, direction, distance: 18, durationMs: 260);
         }
-        else
+        if (this.activeStaggerTargets.Count > 0)
         {
-            this.contentShift.BeginAnimation(TranslateTransform.YProperty, null);
-            this.contentShift.Y = 0;
+            Motion.PlayStaggeredBounce(
+                this.activeStaggerTargets,
+                staggerMs: 26,
+                offsetY: direction == 0 ? 11 : 9,
+                amplitude: 0.30,
+                durationMs: 320);
         }
     }
 
@@ -489,11 +493,13 @@ public sealed class MenuWindow : Window
 
     // MARK: - Content
 
-    private void Rebuild()
+    private void Rebuild(bool animate = false)
     {
         var palette = this.palette = Palette.Current;
         this.content.Children.Clear();
         this.activeActivityGrid = null;
+        this.activeCardHost = null;
+        this.activeStaggerTargets = new List<FrameworkElement>();
         var store = this.controller.Store;
         var enabled = store.EnabledProviders();
 
@@ -513,28 +519,39 @@ public sealed class MenuWindow : Window
             showOverview = this.controller.OverviewSelected;
             var selected = this.controller.SelectedProvider;
             current = enabled.FirstOrDefault(entry => entry.Provider == selected) ?? enabled.FirstOrDefault();
-            this.AddSwitcher(palette, enabled, showOverview ? ProviderSwitcher.OverviewKey : current?.Provider ?? "");
+            var selectedKey = showOverview ? ProviderSwitcher.OverviewKey : current?.Provider ?? "";
+            this.AddSwitcher(palette, enabled, selectedKey, animate);
+            this.activeSwitcherKey = selectedKey;
         }
         else
         {
             current = enabled.FirstOrDefault(entry => entry.Provider == this.SourceKey) ?? enabled.FirstOrDefault();
         }
 
+        var cardPanel = new StackPanel();
+        var cardClip = new Border { ClipToBounds = true, Child = cardPanel };
+        this.activeCardHost = cardPanel;
+
         if (current == null)
         {
-            this.content.Children.Add(MenuElements.SecondaryTextRow(palette, L("No usage configured.")));
-            this.content.Children.Add(MenuElements.Separator(palette));
+            cardPanel.Children.Add(MenuElements.SecondaryTextRow(palette, L("No usage configured.")));
+            cardPanel.Children.Add(MenuElements.Separator(palette));
         }
         else if (showOverview)
         {
-            this.AddOverview(palette, enabled);
+            this.AddOverview(cardPanel, palette, enabled, animate);
         }
         else
         {
             var providerAccounts = store.Accounts(current.Provider);
             if (providerAccounts.Count >= 2 && current.Provider != "deepseek")
             {
-                this.content.Children.Add(this.BuildAccountSwitcher(palette, current.Provider, providerAccounts, store.ActiveAccountId(current.Provider)));
+                var accSwitcher = this.BuildAccountSwitcher(palette, current.Provider, providerAccounts, store.ActiveAccountId(current.Provider));
+                cardPanel.Children.Add(accSwitcher);
+                if (animate)
+                {
+                    this.activeStaggerTargets.Add(accSwitcher);
+                }
             }
             FrameworkElement? card = null;
             var entry = current;
@@ -552,15 +569,18 @@ public sealed class MenuWindow : Window
                         this.controller.Store.SetCodexUsageScope(scope);
                     }
                 },
-                onActivityGridCreated: grid => this.activeActivityGrid = grid);
-            this.content.Children.Add(card);
-            this.content.Children.Add(MenuElements.Separator(palette));
+                onActivityGridCreated: grid => this.activeActivityGrid = grid,
+                animateEntrance: animate,
+                staggerTargets: animate ? this.activeStaggerTargets : null);
+            cardPanel.Children.Add(card);
+            cardPanel.Children.Add(MenuElements.Separator(palette));
         }
 
-        if (current != null && this.AddActionsSection(palette, current))
+        if (current != null && this.AddActionsSection(cardPanel, palette, current))
         {
-            this.content.Children.Add(MenuElements.Separator(palette));
+            cardPanel.Children.Add(MenuElements.Separator(palette));
         }
+        this.content.Children.Add(cardClip);
         this.AddMetaSection(palette, current);
     }
 
@@ -632,7 +652,7 @@ public sealed class MenuWindow : Window
         };
     }
 
-    private void AddSwitcher(Palette palette, IReadOnlyList<ProviderCatalogEntry> enabled, string selectedKey)
+    private void AddSwitcher(Palette palette, IReadOnlyList<ProviderCatalogEntry> enabled, string selectedKey, bool animatePill)
     {
         var segments = new List<SwitcherSegment> { new(ProviderSwitcher.OverviewKey, L("Overview"), null, palette.Accent, null) };
         foreach (var entry in enabled)
@@ -641,52 +661,74 @@ public sealed class MenuWindow : Window
             var remaining = entry.BalanceOnly ? null : usage?.Secondary?.RemainingPercent ?? usage?.Primary?.RemainingPercent;
             segments.Add(new SwitcherSegment(entry.Provider, entry.ShortDisplayName, entry.IconResourceName, CardModelBuilder.BrandColor(entry), remaining));
         }
-        this.content.Children.Add(ProviderSwitcher.Build(segments, selectedKey, this.controller.Settings.SwitcherShowsIcons, palette, key =>
-        {
-            if (key == ProviderSwitcher.OverviewKey)
+        this.content.Children.Add(ProviderSwitcher.Build(
+            segments,
+            selectedKey,
+            this.controller.Settings.SwitcherShowsIcons,
+            palette,
+            key =>
             {
-                this.controller.OverviewSelected = true;
-            }
-            else
-            {
-                this.controller.SelectedProvider = key;
-            }
-            this.CloseSubmenu();
-            this.RebuildIfVisible(animate: true);
-            this.Dispatcher.BeginInvoke(this.controller.UpdateTrayIcons, System.Windows.Threading.DispatcherPriority.Background);
-        }));
+                if (key == this.activeSwitcherKey)
+                {
+                    return;
+                }
+                var oldIdx = segments.FindIndex(s => s.Key == this.activeSwitcherKey);
+                var newIdx = segments.FindIndex(s => s.Key == key);
+                this.previousSwitcherKey = this.activeSwitcherKey;
+                this.pendingSlideDirection = (oldIdx >= 0 && newIdx >= 0) ? Math.Sign(newIdx - oldIdx) : 0;
+
+                if (key == ProviderSwitcher.OverviewKey)
+                {
+                    this.controller.OverviewSelected = true;
+                }
+                else
+                {
+                    this.controller.SelectedProvider = key;
+                }
+                this.CloseSubmenu();
+                this.RebuildIfVisible(animate: true);
+                this.Dispatcher.BeginInvoke(this.controller.UpdateTrayIcons, System.Windows.Threading.DispatcherPriority.Background);
+            },
+            previousSelectedKey: this.previousSwitcherKey,
+            animatePill: animatePill));
         this.content.Children.Add(MenuElements.Separator(palette));
     }
 
     /// Overview rows: compact cards; clicking one selects that provider (`selectOverviewProvider`).
-    private void AddOverview(Palette palette, IReadOnlyList<ProviderCatalogEntry> enabled)
+    private void AddOverview(StackPanel target, Palette palette, IReadOnlyList<ProviderCatalogEntry> enabled, bool animate)
     {
         for (var index = 0; index < enabled.Count; index++)
         {
             var entry = enabled[index];
-            var card = CardView.Build(this.controller.BuildCard(entry, palette), palette, compact: true);
+            var card = CardView.Build(this.controller.BuildCard(entry, palette), palette, compact: true, animateEntrance: animate);
             var row = new Border { Background = Brushes.Transparent, Child = card, Cursor = Cursors.Arrow };
             row.MouseEnter += (_, _) => row.Background = Palette.Brush(palette.Fill);
             row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
             row.MouseLeftButtonUp += (_, _) =>
             {
+                this.previousSwitcherKey = ProviderSwitcher.OverviewKey;
+                this.pendingSlideDirection = 1;
                 this.controller.SelectedProvider = entry.Provider;
                 this.RebuildIfVisible(animate: true);
                 this.Dispatcher.BeginInvoke(this.controller.UpdateTrayIcons, System.Windows.Threading.DispatcherPriority.Background);
             };
-            this.content.Children.Add(row);
-            this.content.Children.Add(MenuElements.Separator(palette));
+            target.Children.Add(row);
+            if (animate)
+            {
+                this.activeStaggerTargets.Add(row);
+            }
+            target.Children.Add(MenuElements.Separator(palette));
         }
     }
 
     /// `MenuDescriptor.actionsSection`.
-    private bool AddActionsSection(Palette palette, ProviderCatalogEntry entry)
+    private bool AddActionsSection(StackPanel target, Palette palette, ProviderCatalogEntry entry)
     {
         var added = false;
         var payload = this.controller.Store.Payload(entry.Provider);
         if (this.controller.Settings.ProviderChangelogLinksEnabled && entry.ChangelogURL != null)
         {
-            this.content.Children.Add(MenuElements.ActionRow(palette, L("Changelog"), MenuElements.Glyphs.Changelog, null, () =>
+            target.Children.Add(MenuElements.ActionRow(palette, L("Changelog"), MenuElements.Glyphs.Changelog, null, () =>
             {
                 this.Hide();
                 AppController.OpenUrl(entry.ChangelogURL);
@@ -701,7 +743,7 @@ public sealed class MenuWindow : Window
             {
                 label = $"{label} — {UsageFormatter.UpdatedString(updated, DateTimeOffset.Now)}";
             }
-            this.content.Children.Add(MenuElements.SecondaryTextRow(palette, label));
+            target.Children.Add(MenuElements.SecondaryTextRow(palette, label));
             added = true;
         }
         return added;

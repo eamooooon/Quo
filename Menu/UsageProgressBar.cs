@@ -16,18 +16,46 @@ public sealed class UsageProgressBar : FrameworkElement
     private const double WarningPunchWidth = 5;
     private const double WarningStripeWidth = 1;
 
-    public double Percent { get; init; }
+    public static readonly DependencyProperty PercentProperty = DependencyProperty.Register(
+        nameof(Percent),
+        typeof(double),
+        typeof(UsageProgressBar),
+        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public double Percent
+    {
+        get => (double)this.GetValue(PercentProperty);
+        set => this.SetValue(PercentProperty, value);
+    }
+
     public Color Tint { get; init; }
     public Color Track { get; init; }
     public Color MarkerColor { get; init; }
     public double? PacePercent { get; init; }
     public bool PaceOnTop { get; init; } = true;
     public IReadOnlyList<double> WarningMarkerPercents { get; init; } = Array.Empty<double>();
+    public bool AnimateOnLoad { get; init; }
+    public int AnimationDelayMs { get; init; }
 
     public UsageProgressBar()
     {
         this.Height = BarHeight;
         this.SnapsToDevicePixels = true;
+        this.Loaded += (_, _) =>
+        {
+            if (!this.AnimateOnLoad)
+            {
+                return;
+            }
+            var target = Math.Clamp(this.Percent, 0, 100);
+            if (target <= 0.5)
+            {
+                return;
+            }
+            this.BeginAnimation(
+                PercentProperty,
+                Motion.Spline(0, target, 420, Motion.EaseOutExpo(), this.AnimationDelayMs));
+        };
     }
 
     /// Sub-0.5% renders empty and 99.5%+ full so the bar agrees with the rounded label.
