@@ -278,6 +278,45 @@ public sealed class AccountStore
         }
     }
 
+    public bool ReorderAccounts(string provider, IReadOnlyList<string> orderedIds)
+    {
+        lock (FileLock)
+        {
+            var providerAccounts = this.data.Accounts
+                .Where(a => string.Equals(a.Provider, provider, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (providerAccounts.Count < 2)
+            {
+                return false;
+            }
+            var byId = providerAccounts.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
+            var reordered = new List<ProviderAccount>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in orderedIds)
+            {
+                if (seen.Add(id) && byId.TryGetValue(id, out var acc))
+                {
+                    reordered.Add(acc);
+                }
+            }
+            foreach (var acc in providerAccounts)
+            {
+                if (seen.Add(acc.Id))
+                {
+                    reordered.Add(acc);
+                }
+            }
+            // Replace provider's accounts in-place in their new order while preserving other providers.
+            var others = this.data.Accounts
+                .Where(a => !string.Equals(a.Provider, provider, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            others.AddRange(reordered);
+            this.data.Accounts = others;
+            this.SaveUnlocked();
+            return true;
+        }
+    }
+
     public bool RemoveAccount(string provider, string accountId)
     {
         lock (FileLock)

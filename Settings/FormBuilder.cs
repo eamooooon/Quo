@@ -64,6 +64,26 @@ public sealed class FormBuilder
         return section;
     }
 
+    public Section SectionWithHeader(FrameworkElement header, string? footer = null)
+    {
+        header.Margin = new Thickness(2, 4, 2, 8);
+        this.Root.Children.Add(header);
+        var section = new Section(this.palette);
+        this.Root.Children.Add(section.Container);
+        if (footer != null)
+        {
+            var note = MenuElements.Text(footer, Typography.Footnote, this.palette.Secondary, wrapping: TextWrapping.Wrap);
+            note.Margin = new Thickness(2, 6, 2, 0);
+            this.Root.Children.Add(note);
+        }
+        section.Container.Margin = new Thickness(0, 0, 0, footer == null ? 20 : 6);
+        if (footer != null)
+        {
+            this.Root.Children.Add(new Border { Height = 14 });
+        }
+        return section;
+    }
+
     public void Add(UIElement element) => this.Root.Children.Add(element);
 }
 
@@ -77,7 +97,7 @@ public sealed class Section
         this.palette = palette;
         this.Container = new Border
         {
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(8),
             Background = Palette.Brush(palette.CardBackground),
             BorderBrush = Palette.Brush(palette.CardBorder),
             BorderThickness = new Thickness(1),

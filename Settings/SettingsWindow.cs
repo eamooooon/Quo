@@ -50,6 +50,10 @@ public sealed class SettingsWindow : Window
     private string? sidebarDragProvider;
     private bool sidebarDragInProgress;
     private string? editingAccountId;
+    private string? inlineAddProvider;
+    private Point? accountDragOrigin;
+    private string? accountDragKey;
+    private bool accountDragInProgress;
 
     public SettingsWindow(AppController controller)
     {
@@ -155,8 +159,8 @@ public sealed class SettingsWindow : Window
     public void OnStoreChanged()
     {
         this.RebuildSidebar();
-        // Never wipe active text inputs or inline rename boxes while a background refresh completes.
-        if (this.editingAccountId != null || Keyboard.FocusedElement is TextBox or PasswordBox)
+        // Never wipe active text inputs, inline rename boxes, or inline add-account forms during background refreshes.
+        if (this.editingAccountId != null || this.inlineAddProvider != null || Keyboard.FocusedElement is TextBox or PasswordBox)
         {
             return;
         }
@@ -1590,134 +1594,433 @@ public sealed class SettingsWindow : Window
         this.AccentColorSection(form, entry);
     }
 
-    /// Dedicated "Accounts" tab: lists every added account across all providers with live quotas and quick actions.
+    /// Minimal ghost icon button (28x28, transparent at rest, subtle hover fill, soft red on danger hover).
+    private FrameworkElement GhostIconButton(string glyph, string tooltip, Action onClick, bool danger = false, bool enabled = true)
+    {
+        var baseColor = this.palette.Secondary;
+        var hoverColor = danger ? Color.FromRgb(0xE0, 0x3E, 0x3E) : this.palette.Primary;
+        var hoverBg = danger
+            ? Color.FromArgb(0x1E, 0xE0, 0x3E, 0x3E)
+            : this.palette.NavHoverBackground;
+
+        var icon = new TextBlock
+        {
+            Text = glyph,
+            FontFamily = Typography.Symbols,
+            FontSize = 13,
+            Foreground = Palette.Brush(baseColor),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var btn = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(6),
+            Background = Brushes.Transparent,
+            Child = icon,
+            ToolTip = tooltip,
+            Cursor = enabled ? Cursors.Hand : Cursors.Arrow,
+            IsEnabled = enabled,
+            Opacity = enabled ? 1.0 : 0.4,
+        };
+        btn.MouseEnter += (_, _) =>
+        {
+            if (!btn.IsEnabled) return;
+            btn.Background = Palette.Brush(hoverBg);
+            icon.Foreground = Palette.Brush(hoverColor);
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            btn.Background = Brushes.Transparent;
+            icon.Foreground = Palette.Brush(baseColor);
+        };
+        btn.MouseLeftButtonUp += (_, args) =>
+        {
+            if (!btn.IsEnabled) return;
+            args.Handled = true;
+            onClick();
+        };
+        return btn;
+    }
+
+    /// Clean Fluent pill button (accent / subtle bordered / ghost) replacing clunky default WPF Buttons.
+    private FrameworkElement PillActionButton(
+        string text,
+        string? glyph,
+        Action onClick,
+        bool accent = false,
+        bool ghost = false,
+        bool enabled = true)
+    {
+        var fg = accent ? Colors.White : (ghost ? this.palette.Secondary : this.palette.Primary);
+        var hoverFg = accent ? Colors.White : this.palette.Primary;
+        var bg = accent
+            ? this.palette.Accent
+            : (ghost ? Colors.Transparent : this.palette.CardBackground);
+        var hoverBg = accent
+            ? Color.FromArgb(0xDD, this.palette.Accent.R, this.palette.Accent.G, this.palette.Accent.B)
+            : this.palette.NavHoverBackground;
+        var border = accent || ghost ? Colors.Transparent : this.palette.CardBorder;
+
+        var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        TextBlock? iconEl = null;
+        if (!string.IsNullOrEmpty(glyph))
+        {
+            iconEl = new TextBlock
+            {
+                Text = glyph,
+                FontFamily = Typography.Symbols,
+                FontSize = 12,
+                Foreground = Palette.Brush(fg),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+            };
+            content.Children.Add(iconEl);
+        }
+        var labelEl = MenuElements.Text(text, Typography.Footnote + 0.5, fg, accent ? FontWeights.Medium : FontWeights.Normal);
+        labelEl.VerticalAlignment = VerticalAlignment.Center;
+        content.Children.Add(labelEl);
+
+        var btn = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 5, 10, 5),
+            Background = Palette.Brush(bg),
+            BorderBrush = Palette.Brush(border),
+            BorderThickness = new Thickness(accent || ghost ? 0 : 1),
+            Child = content,
+            Cursor = enabled ? Cursors.Hand : Cursors.Arrow,
+            IsEnabled = enabled,
+            Opacity = enabled ? 1.0 : 0.45,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        btn.MouseEnter += (_, _) =>
+        {
+            if (!btn.IsEnabled) return;
+            btn.Background = Palette.Brush(hoverBg);
+            labelEl.Foreground = Palette.Brush(hoverFg);
+            if (iconEl != null) iconEl.Foreground = Palette.Brush(hoverFg);
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            btn.Background = Palette.Brush(bg);
+            labelEl.Foreground = Palette.Brush(fg);
+            if (iconEl != null) iconEl.Foreground = Palette.Brush(fg);
+        };
+        btn.MouseLeftButtonUp += (_, args) =>
+        {
+            if (!btn.IsEnabled) return;
+            args.Handled = true;
+            onClick();
+        };
+        return btn;
+    }
+
+    private static bool SupportsMultiAccounts(ProviderCatalogEntry entry) =>
+        entry.Provider is "antigravity" or "codex"
+        || entry.SupportsAPIKey
+        || entry.ManualCookieSupported
+        || AppController.LoginCommand(entry.Provider) != null;
+
+    /// Dedicated "Accounts" tab: lists every added account across providers with live quotas, inline add, and drag-to-reorder.
     private void AccountsOverview(FormBuilder form)
     {
         var store = this.controller.Store;
-        var providersWithAccounts = store.Catalog
+        var providerGroups = store.Catalog
             .Select(entry => (Entry: entry, Accounts: store.Accounts(entry.Provider)))
             .Where(item => item.Accounts.Count > 0
+                || (item.Entry.Enabled && SupportsMultiAccounts(item.Entry))
                 || (item.Entry.Provider == "deepseek" && store.Cost("deepseek")?.KeyBreakdowns is { Count: > 0 }))
             .ToList();
 
-        var totalAccounts = providersWithAccounts.Sum(item => item.Accounts.Count);
+        var totalAccounts = providerGroups.Sum(item => item.Accounts.Count);
+        var activeProviders = providerGroups.Count(item => item.Accounts.Count > 0);
 
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
-        var refreshAllBtn = new Button
-        {
-            Content = store.IsRefreshingAllAccounts ? $"{L("Refreshing")}…" : L("windows_accounts_refresh_all"),
-            IsEnabled = !store.IsRefreshingAllAccounts,
-            Padding = new Thickness(14, 5, 14, 5),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        refreshAllBtn.Click += async (_, _) =>
-        {
-            await store.RefreshAllAccountsAsync();
-            this.ShowPane();
-        };
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 18) };
+        var refreshAllBtn = this.PillActionButton(
+            store.IsRefreshingAllAccounts ? $"{L("Refreshing")}…" : L("windows_accounts_refresh_all"),
+            "\uE72C",
+            async () =>
+            {
+                await store.RefreshAllAccountsAsync();
+                this.ShowPane();
+            },
+            accent: false,
+            ghost: false,
+            enabled: !store.IsRefreshingAllAccounts);
         DockPanel.SetDock(refreshAllBtn, Dock.Right);
         header.Children.Add(refreshAllBtn);
 
         var titleStack = new StackPanel();
-        titleStack.Children.Add(MenuElements.Text(L("windows_tab_accounts"), 22, this.palette.Primary, FontWeights.SemiBold));
+        titleStack.Children.Add(MenuElements.Text(L("windows_tab_accounts"), 24, this.palette.Primary, FontWeights.SemiBold));
         if (totalAccounts > 0)
         {
             var sub = MenuElements.Text(
-                L("windows_accounts_total_summary", totalAccounts, providersWithAccounts.Count),
+                L("windows_accounts_total_summary", totalAccounts, activeProviders),
                 Typography.Footnote,
                 this.palette.Secondary);
-            sub.Margin = new Thickness(0, 2, 0, 0);
+            sub.Margin = new Thickness(0, 3, 0, 0);
             titleStack.Children.Add(sub);
         }
         header.Children.Add(titleStack);
         form.Add(header);
 
-        if (providersWithAccounts.Count == 0)
+        if (providerGroups.Count == 0)
         {
             form.Section().Text(L("windows_accounts_none_yet"), this.palette.Secondary);
             return;
         }
 
-        foreach (var (entry, accs) in providersWithAccounts)
+        foreach (var (entry, accs) in providerGroups)
         {
-            var section = form.Section(entry.DisplayName);
+            var groupHeader = new DockPanel();
+            var entryId = entry.Provider;
+            var isAddingHere = string.Equals(this.inlineAddProvider, entryId, StringComparison.OrdinalIgnoreCase);
+
+            var addAction = this.PillActionButton(
+                entry.Provider == "antigravity" && store.IsAntigravityLoginRunning
+                    ? L("windows_antigravity_login_waiting")
+                    : (isAddingHere ? L("windows_account_cancel") : L("windows_account_add")),
+                isAddingHere ? "\uE711" : "\uE710",
+                () =>
+                {
+                    if (entry.Provider == "antigravity")
+                    {
+                        this.controller.RunLogin(entry);
+                        return;
+                    }
+                    this.inlineAddProvider = isAddingHere ? null : entryId;
+                    this.ShowPane();
+                },
+                ghost: true,
+                enabled: !(entry.Provider == "antigravity" && store.IsAntigravityLoginRunning));
+            DockPanel.SetDock(addAction, Dock.Right);
+            groupHeader.Children.Add(addAction);
+
+            var groupLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            groupLeft.Children.Add(new Image
+            {
+                Source = ProviderIcons.Template(entry.IconResourceName, this.palette.Primary),
+                Width = 15,
+                Height = 15,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            groupLeft.Children.Add(MenuElements.Text(entry.DisplayName, Typography.Body, this.palette.Primary, FontWeights.SemiBold));
+            if (accs.Count > 0)
+            {
+                var countBadge = MenuElements.Text($"{accs.Count}", Typography.Caption - 1, this.palette.Tertiary);
+                countBadge.Margin = new Thickness(7, 1, 0, 0);
+                countBadge.VerticalAlignment = VerticalAlignment.Center;
+                groupLeft.Children.Add(countBadge);
+            }
+            groupHeader.Children.Add(groupLeft);
+
+            var section = form.SectionWithHeader(groupHeader);
             var activeId = store.ActiveAccountId(entry.Provider);
             var dsCost = entry.Provider == "deepseek" ? store.Cost("deepseek") : null;
             var platformKeys = dsCost?.KeyBreakdowns;
             var platformCurrency = dsCost?.CurrencyCode ?? "CNY";
             var matchedPlatformIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var acc in accs)
+            if (accs.Count == 0 && (platformKeys == null || platformKeys.Count == 0) && !isAddingHere)
             {
-                var isActive = acc.Id == activeId;
-                string? extraInfo = null;
-                if (platformKeys != null && acc.ApiKey is { Length: >= 4 } rawKey)
+                section.Text(entry.SupportsAPIKey ? L("windows_api_key_empty") : L("windows_account_empty"), this.palette.Tertiary);
+            }
+            else
+            {
+                var canDrag = accs.Count >= 2;
+                foreach (var acc in accs)
                 {
-                    var suffix = rawKey.Trim()[^4..];
-                    var matched = platformKeys.FirstOrDefault(k =>
-                        !string.IsNullOrEmpty(k.SensitiveId) && k.SensitiveId.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
-                    if (matched != null)
+                    var isActive = acc.Id == activeId;
+                    string? extraInfo = null;
+                    if (platformKeys != null && acc.ApiKey is { Length: >= 4 } rawKey)
                     {
-                        matchedPlatformIds.Add(matched.KeyId);
-                        extraInfo = $"{UsageFormatter.TokenCountString(matched.TotalTokens)} token · {UsageFormatter.CurrencyString(matched.TotalCost, platformCurrency)}";
+                        var suffix = rawKey.Trim()[^4..];
+                        var matched = platformKeys.FirstOrDefault(k =>
+                            !string.IsNullOrEmpty(k.SensitiveId) && k.SensitiveId.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+                        if (matched != null)
+                        {
+                            matchedPlatformIds.Add(matched.KeyId);
+                            extraInfo = $"{UsageFormatter.TokenCountString(matched.TotalTokens)} token · {UsageFormatter.CurrencyString(matched.TotalCost, platformCurrency)}";
+                        }
+                    }
+                    section.Custom(this.BuildAccountCard(entry, acc, isActive, showQuotaBars: true, extraMeta: extraInfo, allowDrag: canDrag));
+                }
+
+                if (platformKeys != null)
+                {
+                    foreach (var pk in platformKeys)
+                    {
+                        if (matchedPlatformIds.Contains(pk.KeyId))
+                        {
+                            continue;
+                        }
+                        var isViewing = string.Equals(store.SelectedDeepSeekKeyId, pk.KeyId, StringComparison.OrdinalIgnoreCase);
+                        var keyId = pk.KeyId;
+                        var viewBtn = this.PillActionButton(
+                            isViewing ? L("windows_scope_all") : L("windows_key_view"),
+                            null,
+                            () =>
+                            {
+                                store.SelectDeepSeekKey(isViewing ? "all" : keyId);
+                                this.ShowPane();
+                            },
+                            ghost: !isViewing);
+
+                        var pkParts = new List<string> { isViewing ? L("windows_key_viewing") : L("windows_platform_synced") };
+                        if (!string.IsNullOrEmpty(pk.SensitiveId)) pkParts.Add(pk.SensitiveId!);
+                        pkParts.Add($"{UsageFormatter.TokenCountString(pk.TotalTokens)} token");
+                        pkParts.Add(UsageFormatter.CurrencyString(pk.TotalCost, platformCurrency));
+                        section.Row(pk.KeyName, string.Join(" · ", pkParts), viewBtn);
                     }
                 }
-                section.Custom(this.BuildAccountCard(entry, acc, isActive, showQuotaBars: true, extraMeta: extraInfo));
             }
 
-            if (platformKeys != null)
+            if (isAddingHere)
             {
-                foreach (var pk in platformKeys)
-                {
-                    if (matchedPlatformIds.Contains(pk.KeyId))
-                    {
-                        continue;
-                    }
-                    var isViewing = string.Equals(store.SelectedDeepSeekKeyId, pk.KeyId, StringComparison.OrdinalIgnoreCase);
-                    var keyId = pk.KeyId;
-                    var pkControls = new StackPanel { Orientation = Orientation.Horizontal };
-                    var viewBtn = new Button
-                    {
-                        Content = isViewing ? L("windows_scope_all") : L("windows_key_view"),
-                        Padding = new Thickness(10, 4, 10, 4),
-                    };
-                    viewBtn.Click += (_, _) =>
-                    {
-                        store.SelectDeepSeekKey(isViewing ? "all" : keyId);
-                        this.ShowPane();
-                    };
-                    pkControls.Children.Add(viewBtn);
+                this.AppendInlineAddRow(section, entry, closeOnDone: true);
+            }
+        }
+    }
 
-                    var pkParts = new List<string> { isViewing ? L("windows_key_viewing") : L("windows_platform_synced") };
-                    if (!string.IsNullOrEmpty(pk.SensitiveId)) pkParts.Add(pk.SensitiveId!);
-                    pkParts.Add($"{UsageFormatter.TokenCountString(pk.TotalTokens)} token");
-                    pkParts.Add(UsageFormatter.CurrencyString(pk.TotalCost, platformCurrency));
-                    section.Row(pk.KeyName, string.Join(" · ", pkParts), pkControls);
+    /// Reusable inline add-account row used in both the Accounts overview page and individual provider panes.
+    private void AppendInlineAddRow(Section section, ProviderCatalogEntry entry, bool closeOnDone)
+    {
+        var store = this.controller.Store;
+        if (entry.Provider == "codex")
+        {
+            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            var loginBtn = this.PillActionButton(L("windows_account_add"), "\uE756", () => this.controller.RunLogin(entry), accent: true);
+            loginBtn.Margin = new Thickness(0, 0, 8, 0);
+            var importBtn = this.PillActionButton(L("windows_account_import_codex"), "\uE896", () =>
+            {
+                var imported = store.ImportCodexCliAccount();
+                if (imported != null)
+                {
+                    if (closeOnDone) this.inlineAddProvider = null;
+                    MessageBox.Show(this, L("windows_account_codex_imported", imported.DisplayName), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Information);
                 }
-            }
-
-            var footerBtns = new StackPanel { Orientation = Orientation.Horizontal };
-            if (entry.Provider == "antigravity")
-            {
-                var addBtn = new Button
+                else
                 {
-                    Content = store.IsAntigravityLoginRunning ? L("windows_antigravity_login_waiting") : L("windows_account_add"),
-                    IsEnabled = !store.IsAntigravityLoginRunning,
-                    Padding = new Thickness(10, 4, 10, 4),
-                    Margin = new Thickness(0, 0, 6, 0),
-                };
-                addBtn.Click += (_, _) => this.controller.RunLogin(entry);
-                footerBtns.Children.Add(addBtn);
-            }
-            var manageBtn = new Button
+                    MessageBox.Show(this, L("windows_account_codex_not_found"), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+                this.ShowPane();
+            });
+            actions.Children.Add(loginBtn);
+            actions.Children.Add(importBtn);
+            section.Row(L("windows_account_add"), L("windows_codex_add_hint"), actions);
+        }
+        else if (entry.SupportsAPIKey)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var labelBox = new TextBox { Width = 112, Height = 28, VerticalContentAlignment = VerticalAlignment.Center };
+            var labelPlaceholder = MenuElements.Text(L("windows_account_label_placeholder"), Typography.Footnote, this.palette.Tertiary);
+            labelPlaceholder.IsHitTestVisible = false;
+            labelPlaceholder.VerticalAlignment = VerticalAlignment.Center;
+            labelPlaceholder.Margin = new Thickness(8, 0, 4, 0);
+            labelBox.TextChanged += (_, _) =>
+                labelPlaceholder.Visibility = labelBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var labelHost = new Grid { Margin = new Thickness(0, 0, 6, 0) };
+            labelHost.Children.Add(labelBox);
+            labelHost.Children.Add(labelPlaceholder);
+
+            var keyBox = new PasswordBox { Width = 165, Height = 28, VerticalContentAlignment = VerticalAlignment.Center };
+            var keyPlaceholder = MenuElements.Text(L("windows_api_key_placeholder"), Typography.Footnote, this.palette.Tertiary);
+            keyPlaceholder.IsHitTestVisible = false;
+            keyPlaceholder.VerticalAlignment = VerticalAlignment.Center;
+            keyPlaceholder.Margin = new Thickness(8, 0, 4, 0);
+            keyBox.PasswordChanged += (_, _) =>
+                keyPlaceholder.Visibility = keyBox.Password.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var keyHost = new Grid { Margin = new Thickness(0, 0, 8, 0) };
+            keyHost.Children.Add(keyBox);
+            keyHost.Children.Add(keyPlaceholder);
+
+            void SubmitApiKey()
             {
-                Content = L("windows_accounts_manage"),
-                Padding = new Thickness(10, 4, 10, 4),
+                if (string.IsNullOrWhiteSpace(keyBox.Password))
+                {
+                    MessageBox.Show(this, L("windows_account_key_required"), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Information);
+                    keyBox.Focus();
+                    return;
+                }
+                store.AddApiKeyAccount(entry.Provider, labelBox.Text, keyBox.Password);
+                labelBox.Clear();
+                keyBox.Clear();
+                if (closeOnDone) this.inlineAddProvider = null;
+                this.RebuildSidebar();
+                this.ShowPane();
+            }
+            keyBox.KeyDown += (_, args) =>
+            {
+                if (args.Key == Key.Enter)
+                {
+                    SubmitApiKey();
+                    args.Handled = true;
+                }
             };
-            var targetProvider = entry.Provider;
-            manageBtn.Click += (_, _) => this.Select(targetProvider);
-            footerBtns.Children.Add(manageBtn);
-            section.Row(L("windows_account_add"), null, footerBtns);
+            row.Children.Add(labelHost);
+            row.Children.Add(keyHost);
+            row.Children.Add(this.PillActionButton(L("windows_api_key_add"), "\uE710", SubmitApiKey, accent: true));
+            section.Row(L("windows_api_key_add"), null, row);
+        }
+        else if (entry.ManualCookieSupported)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var labelBox = new TextBox { Width = 112, Height = 28, VerticalContentAlignment = VerticalAlignment.Center };
+            var labelPlaceholder = MenuElements.Text(L("windows_account_label_placeholder"), Typography.Footnote, this.palette.Tertiary);
+            labelPlaceholder.IsHitTestVisible = false;
+            labelPlaceholder.VerticalAlignment = VerticalAlignment.Center;
+            labelPlaceholder.Margin = new Thickness(8, 0, 4, 0);
+            labelBox.TextChanged += (_, _) =>
+                labelPlaceholder.Visibility = labelBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var labelHost = new Grid { Margin = new Thickness(0, 0, 6, 0) };
+            labelHost.Children.Add(labelBox);
+            labelHost.Children.Add(labelPlaceholder);
+
+            var cookieBox = new PasswordBox { Width = 165, Height = 28, VerticalContentAlignment = VerticalAlignment.Center };
+            var cookiePlaceholder = MenuElements.Text("Cookie", Typography.Footnote, this.palette.Tertiary);
+            cookiePlaceholder.IsHitTestVisible = false;
+            cookiePlaceholder.VerticalAlignment = VerticalAlignment.Center;
+            cookiePlaceholder.Margin = new Thickness(8, 0, 4, 0);
+            cookieBox.PasswordChanged += (_, _) =>
+                cookiePlaceholder.Visibility = cookieBox.Password.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var cookieHost = new Grid { Margin = new Thickness(0, 0, 8, 0) };
+            cookieHost.Children.Add(cookieBox);
+            cookieHost.Children.Add(cookiePlaceholder);
+
+            void SubmitCookie()
+            {
+                if (string.IsNullOrWhiteSpace(cookieBox.Password))
+                {
+                    MessageBox.Show(this, L("windows_account_cookie_required"), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Information);
+                    cookieBox.Focus();
+                    return;
+                }
+                store.AddCookieAccount(entry.Provider, labelBox.Text, cookieBox.Password);
+                labelBox.Clear();
+                cookieBox.Clear();
+                if (closeOnDone) this.inlineAddProvider = null;
+                this.ShowPane();
+            }
+            cookieBox.KeyDown += (_, args) =>
+            {
+                if (args.Key == Key.Enter)
+                {
+                    SubmitCookie();
+                    args.Handled = true;
+                }
+            };
+            row.Children.Add(labelHost);
+            row.Children.Add(cookieHost);
+            row.Children.Add(this.PillActionButton(L("windows_account_add"), "\uE710", SubmitCookie, accent: true));
+            section.Row(L("windows_account_add"), "Cookie", row);
+        }
+        else if (AppController.LoginCommand(entry.Provider) is { } cmd)
+        {
+            var btn = this.PillActionButton(L("windows_account_add"), "\uE756", () => this.controller.RunLogin(entry), accent: true);
+            section.Row(L("windows_account_add"), cmd, btn);
         }
     }
 
@@ -1726,7 +2029,8 @@ public sealed class SettingsWindow : Window
         CodexBar.Windows.Native.AccountStore.ProviderAccount acc,
         bool isActive,
         bool showQuotaBars,
-        string? extraMeta = null)
+        string? extraMeta = null,
+        bool allowDrag = false)
     {
         var store = this.controller.Store;
         var payload = store.PayloadForAccount(entry.Provider, acc.Id);
@@ -1746,7 +2050,7 @@ public sealed class SettingsWindow : Window
 
         var container = new StackPanel { Margin = new Thickness(0, 2, 0, 2) };
 
-        // Row 1: Name + badges on left, action buttons on right
+        // Row 1: Optional drag handle + Name + badges on left, sleek ghost icon actions on right
         var topRow = new DockPanel { LastChildFill = true };
         var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var targetId = acc.Id;
@@ -1756,6 +2060,7 @@ public sealed class SettingsWindow : Window
             {
                 Text = acc.Label ?? acc.DisplayName,
                 Width = 140,
+                Height = 26,
                 Margin = new Thickness(0, 0, 6, 0),
                 VerticalContentAlignment = VerticalAlignment.Center,
             };
@@ -1779,23 +2084,13 @@ public sealed class SettingsWindow : Window
                     args.Handled = true;
                 }
             };
-            var saveBtn = new Button
-            {
-                Content = L("windows_api_key_save"),
-                Padding = new Thickness(10, 3, 10, 3),
-                Margin = new Thickness(0, 0, 6, 0),
-            };
-            saveBtn.Click += (_, _) => CommitRename();
-            var cancelBtn = new Button
-            {
-                Content = L("windows_account_cancel"),
-                Padding = new Thickness(10, 3, 10, 3),
-            };
-            cancelBtn.Click += (_, _) =>
+            var saveBtn = this.PillActionButton(L("windows_api_key_save"), null, CommitRename, accent: true);
+            saveBtn.Margin = new Thickness(0, 0, 4, 0);
+            var cancelBtn = this.PillActionButton(L("windows_account_cancel"), null, () =>
             {
                 this.editingAccountId = null;
                 this.ShowPane();
-            };
+            }, ghost: true);
             controls.Children.Add(renameBox);
             controls.Children.Add(saveBtn);
             controls.Children.Add(cancelBtn);
@@ -1804,55 +2099,31 @@ public sealed class SettingsWindow : Window
         {
             if (!isActive)
             {
-                var switchBtn = new Button
-                {
-                    Content = L("windows_account_switch"),
-                    Padding = new Thickness(10, 3, 10, 3),
-                    Margin = new Thickness(0, 0, 6, 0),
-                };
-                switchBtn.Click += (_, _) =>
+                var switchBtn = this.PillActionButton(L("windows_account_switch"), null, () =>
                 {
                     store.SelectAccount(entry.Provider, targetId);
                     this.ShowPane();
-                };
+                }, accent: false, ghost: false);
+                switchBtn.Margin = new Thickness(0, 0, 4, 0);
                 controls.Children.Add(switchBtn);
             }
-            var refreshBtn = new Button
+            var refreshBtn = this.GhostIconButton("\uE72C", L("Refresh"), async () =>
             {
-                Content = "\uE72C",
-                FontFamily = Typography.Symbols,
-                FontSize = 12,
-                ToolTip = L("Refresh"),
-                Padding = new Thickness(8, 4, 8, 4),
-                Margin = new Thickness(0, 0, 6, 0),
-            };
-            refreshBtn.Click += async (_, _) =>
-            {
-                refreshBtn.IsEnabled = false;
                 await store.RefreshAccountAsync(entry.Provider, targetId);
                 this.ShowPane();
-            };
+            });
+            refreshBtn.Margin = new Thickness(0, 0, 2, 0);
             controls.Children.Add(refreshBtn);
 
-            var renameBtn = new Button
-            {
-                Content = L("windows_account_rename"),
-                Padding = new Thickness(10, 3, 10, 3),
-                Margin = new Thickness(0, 0, 6, 0),
-            };
-            renameBtn.Click += (_, _) =>
+            var renameBtn = this.GhostIconButton("\uE70F", L("windows_account_rename"), () =>
             {
                 this.editingAccountId = targetId;
                 this.ShowPane();
-            };
+            });
+            renameBtn.Margin = new Thickness(0, 0, 2, 0);
             controls.Children.Add(renameBtn);
 
-            var delBtn = new Button
-            {
-                Content = L("windows_account_delete"),
-                Padding = new Thickness(10, 3, 10, 3),
-            };
-            delBtn.Click += (_, _) =>
+            var delBtn = this.GhostIconButton("\uE74D", L("windows_account_delete"), () =>
             {
                 if (this.editingAccountId == targetId)
                 {
@@ -1860,17 +2131,31 @@ public sealed class SettingsWindow : Window
                 }
                 store.RemoveAccount(entry.Provider, targetId);
                 this.ShowPane();
-            };
+            }, danger: true);
             controls.Children.Add(delBtn);
         }
         DockPanel.SetDock(controls, Dock.Right);
         topRow.Children.Add(controls);
 
         var leftHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (allowDrag)
+        {
+            var grip = new TextBlock
+            {
+                Text = "⋮⋮",
+                FontSize = 11,
+                Foreground = Palette.Brush(this.palette.Tertiary),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(-2, 0, 6, 0),
+                Cursor = Cursors.SizeNS,
+                ToolTip = L("windows_drag_to_reorder"),
+            };
+            leftHeader.Children.Add(grip);
+        }
         leftHeader.Children.Add(MenuElements.Text(acc.DisplayName, Typography.Subheadline + 0.5, this.palette.Primary, FontWeights.SemiBold));
         if (isActive)
         {
-            var badgeBg = Color.FromArgb(0x28, this.palette.Accent.R, this.palette.Accent.G, this.palette.Accent.B);
+            var badgeBg = Color.FromArgb(0x24, this.palette.Accent.R, this.palette.Accent.G, this.palette.Accent.B);
             leftHeader.Children.Add(new Border
             {
                 CornerRadius = new CornerRadius(4),
@@ -1917,7 +2202,7 @@ public sealed class SettingsWindow : Window
         if (metaParts.Count > 0)
         {
             var metaLine = MenuElements.Text(string.Join(" · ", metaParts), Typography.Footnote, this.palette.Secondary);
-            metaLine.Margin = new Thickness(0, 3, 0, 0);
+            metaLine.Margin = new Thickness(allowDrag ? 14 : 0, 3, 0, 0);
             container.Children.Add(metaLine);
         }
 
@@ -1927,12 +2212,12 @@ public sealed class SettingsWindow : Window
             if (payload?.Error != null && payload.Usage == null)
             {
                 var errLine = MenuElements.Text(UsageStore.FriendlyError(payload.Error.Message), Typography.Footnote, this.palette.Error, wrapping: TextWrapping.Wrap);
-                errLine.Margin = new Thickness(0, 6, 0, 0);
+                errLine.Margin = new Thickness(allowDrag ? 14 : 0, 6, 0, 0);
                 container.Children.Add(errLine);
             }
             else if (cardModel is { Metrics.Count: > 0 })
             {
-                var metricsBox = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+                var metricsBox = new StackPanel { Margin = new Thickness(allowDrag ? 14 : 0, 8, 0, 0) };
                 var tint = CardModelBuilder.BrandColor(entry);
                 for (var i = 0; i < cardModel.Metrics.Count; i++)
                 {
@@ -1948,12 +2233,103 @@ public sealed class SettingsWindow : Window
             else
             {
                 var hint = MenuElements.Text(L("windows_accounts_not_fetched"), Typography.Footnote, this.palette.Tertiary);
-                hint.Margin = new Thickness(0, 6, 0, 0);
+                hint.Margin = new Thickness(allowDrag ? 14 : 0, 6, 0, 0);
                 container.Children.Add(hint);
             }
         }
 
-        return container;
+        var host = new Border
+        {
+            Background = Brushes.Transparent,
+            Child = container,
+        };
+
+        if (allowDrag && this.editingAccountId != acc.Id)
+        {
+            var dragFormat = "QuoAccountReorder:" + entry.Provider;
+            var dragKey = $"{entry.Provider}:{acc.Id}";
+            host.AllowDrop = true;
+            host.PreviewMouseLeftButtonDown += (_, args) =>
+            {
+                if (args.OriginalSource is DependencyObject src && IsDescendant(src, controls))
+                {
+                    return;
+                }
+                this.accountDragOrigin = args.GetPosition(this);
+                this.accountDragKey = dragKey;
+            };
+            host.PreviewMouseMove += (_, args) =>
+            {
+                if (args.LeftButton != MouseButtonState.Pressed
+                    || this.accountDragInProgress
+                    || this.accountDragOrigin is not { } origin
+                    || this.accountDragKey != dragKey)
+                {
+                    return;
+                }
+                var current = args.GetPosition(this);
+                if (Math.Abs(current.Y - origin.Y) < 6 && Math.Abs(current.X - origin.X) < 6)
+                {
+                    return;
+                }
+                this.accountDragInProgress = true;
+                try
+                {
+                    DragDrop.DoDragDrop(host, new DataObject(dragFormat, acc.Id), DragDropEffects.Move);
+                }
+                finally
+                {
+                    this.accountDragInProgress = false;
+                    this.accountDragOrigin = null;
+                    this.accountDragKey = null;
+                }
+            };
+            host.DragOver += (_, args) =>
+            {
+                if (!args.Data.GetDataPresent(dragFormat))
+                {
+                    args.Effects = DragDropEffects.None;
+                    args.Handled = true;
+                    return;
+                }
+                var sourceId = args.Data.GetData(dragFormat) as string;
+                if (string.IsNullOrEmpty(sourceId) || string.Equals(sourceId, acc.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    args.Effects = DragDropEffects.None;
+                    host.BorderThickness = new Thickness(0);
+                    args.Handled = true;
+                    return;
+                }
+                args.Effects = DragDropEffects.Move;
+                var insertBefore = args.GetPosition(host).Y < host.ActualHeight / 2;
+                host.BorderBrush = Palette.Brush(this.palette.Accent);
+                host.BorderThickness = insertBefore ? new Thickness(0, 2, 0, 0) : new Thickness(0, 0, 0, 2);
+                args.Handled = true;
+            };
+            host.DragLeave += (_, _) => host.BorderThickness = new Thickness(0);
+            host.Drop += (_, args) =>
+            {
+                host.BorderThickness = new Thickness(0);
+                if (!args.Data.GetDataPresent(dragFormat)) return;
+                var sourceId = args.Data.GetData(dragFormat) as string;
+                if (string.IsNullOrEmpty(sourceId) || string.Equals(sourceId, acc.Id, StringComparison.OrdinalIgnoreCase)) return;
+
+                var insertBefore = args.GetPosition(host).Y < host.ActualHeight / 2;
+                var ids = store.Accounts(entry.Provider).Select(a => a.Id).ToList();
+                var fromIdx = ids.FindIndex(id => string.Equals(id, sourceId, StringComparison.OrdinalIgnoreCase));
+                if (fromIdx < 0) return;
+                var moving = ids[fromIdx];
+                ids.RemoveAt(fromIdx);
+                var targetIdx = ids.FindIndex(id => string.Equals(id, acc.Id, StringComparison.OrdinalIgnoreCase));
+                if (targetIdx < 0) return;
+                ids.Insert(insertBefore ? targetIdx : targetIdx + 1, moving);
+                store.ReorderAccounts(entry.Provider, ids);
+                this.ShowPane();
+                args.Handled = true;
+            };
+        }
+
+        return host;
     }
 
     private void AccountsSection(FormBuilder form, ProviderCatalogEntry entry)
@@ -1993,6 +2369,7 @@ public sealed class SettingsWindow : Window
         }
         else
         {
+            var canDrag = accounts.Count >= 2;
             foreach (var acc in accounts)
             {
                 var isActive = acc.Id == activeId;
@@ -2008,7 +2385,7 @@ public sealed class SettingsWindow : Window
                         extraInfo = $"{UsageFormatter.TokenCountString(matched.TotalTokens)} token · {UsageFormatter.CurrencyString(matched.TotalCost, platformCurrency)}";
                     }
                 }
-                section.Custom(this.BuildAccountCard(entry, acc, isActive, showQuotaBars: true, extraMeta: extraInfo));
+                section.Custom(this.BuildAccountCard(entry, acc, isActive, showQuotaBars: true, extraMeta: extraInfo, allowDrag: canDrag));
             }
 
             if (platformKeys != null)

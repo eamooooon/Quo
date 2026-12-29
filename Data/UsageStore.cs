@@ -607,6 +607,16 @@ public sealed class UsageStore
         return acc;
     }
 
+    public bool ReorderAccounts(string provider, IReadOnlyList<string> orderedIds)
+    {
+        var ok = this.accounts.ReorderAccounts(provider, orderedIds);
+        if (ok)
+        {
+            this.NotifyChanged();
+        }
+        return ok;
+    }
+
     public bool RenameAccount(string provider, string accountId, string newLabel)
     {
         var ok = this.accounts.RenameAccount(provider, accountId, newLabel);
