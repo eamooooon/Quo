@@ -150,16 +150,28 @@ public sealed class FormBuilder
         };
 
         const double shadowPadX = 14;
+        const double shadowPadTop = 4;
         const double shadowPadBottom = 16;
         var popup = new Popup
         {
             PlacementTarget = trigger,
-            Placement = PlacementMode.Bottom,
-            HorizontalOffset = -shadowPadX,
-            VerticalOffset = 1,
+            Placement = PlacementMode.Custom,
             StaysOpen = false,
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.Fade,
+            CustomPopupPlacementCallback = (popupSize, targetSize, _) =>
+            {
+                var cardWidth = Math.Max(0, popupSize.Width - shadowPadX * 2);
+                // Match left+right edges when same width; right-align cleanly if an option is wider than trigger.
+                var x = cardWidth <= targetSize.Width + 0.5
+                    ? -shadowPadX
+                    : targetSize.Width - cardWidth - shadowPadX;
+                return new[]
+                {
+                    new CustomPopupPlacement(new Point(x, targetSize.Height + 2 - shadowPadTop), PopupPrimaryAxis.Horizontal),
+                    new CustomPopupPlacement(new Point(x, -popupSize.Height + shadowPadBottom - 2), PopupPrimaryAxis.Horizontal),
+                };
+            },
         };
 
         var listPanel = new StackPanel();
@@ -243,7 +255,7 @@ public sealed class FormBuilder
             BorderBrush = Palette.Brush(palette.CardBorder),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(4),
-            Margin = new Thickness(shadowPadX, 3, shadowPadX, shadowPadBottom),
+            Margin = new Thickness(shadowPadX, shadowPadTop, shadowPadX, shadowPadBottom),
             Child = scroll,
             Effect = new DropShadowEffect
             {
@@ -255,16 +267,13 @@ public sealed class FormBuilder
         };
         popup.Child = popupCard;
 
-        long closedAtMs = 0;
         popup.Opened += (_, _) =>
         {
-            popupCard.MinWidth = Math.Max(trigger.ActualWidth, minWidth);
             trigger.BorderBrush = Palette.Brush(palette.Accent);
             chevron.Text = "\uE70E";
         };
         popup.Closed += (_, _) =>
         {
-            closedAtMs = Environment.TickCount64;
             trigger.BorderBrush = Palette.Brush(palette.CardBorder);
             trigger.Background = Palette.Brush(bgNormal);
             chevron.Text = "\uE70D";
@@ -282,16 +291,21 @@ public sealed class FormBuilder
                 trigger.Background = Palette.Brush(bgNormal);
             }
         };
-        trigger.MouseLeftButtonUp += (_, args) =>
+        // Using PreviewMouseLeftButtonDown guarantees clean toggle: when open, StaysOpen=false consumes the
+        // MouseDown to close the popup so this handler does not fire and re-open it.
+        trigger.PreviewMouseLeftButtonDown += (_, args) =>
         {
             if (!trigger.IsEnabled) return;
             args.Handled = true;
-            // StaysOpen=false closes the popup on MouseDown before MouseUp fires; don't immediately re-open it.
-            if (Environment.TickCount64 - closedAtMs < 240)
+            if (!popup.IsOpen)
             {
-                return;
+                popupCard.MinWidth = Math.Max(trigger.ActualWidth, minWidth);
+                popup.IsOpen = true;
             }
-            popup.IsOpen = !popup.IsOpen;
+            else
+            {
+                popup.IsOpen = false;
+            }
         };
 
         return trigger;
