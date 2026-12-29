@@ -1311,36 +1311,40 @@ public sealed class SettingsWindow : Window
         var lbl5h = MenuElements.Text(L("windows_alert_5h_short"), Typography.Footnote, this.palette.Secondary);
         lbl5h.VerticalAlignment = VerticalAlignment.Center;
         lbl5h.Margin = new Thickness(0, 0, 6, 0);
-        var combo5h = new ComboBox { MinWidth = 104, Height = 28, FontFamily = Typography.Family, FontSize = Typography.Body };
-        foreach (var (_, label) in presets) combo5h.Items.Add(label);
-        combo5h.SelectedIndex = Math.Max(0, Array.FindIndex(presets, item => item.Key == string.Join(",", ov.Thresholds)));
-        combo5h.SelectionChanged += (_, _) =>
-        {
-            if (combo5h.SelectedIndex < 0) return;
-            this.S.SetProviderQuotaWarning(entry.Provider, "custom", thresholds: ParseThresholds(presets[combo5h.SelectedIndex].Key));
-            this.Save();
-            this.ShowPane();
-        };
+        var drop5h = FormBuilder.BuildDropdown(
+            this.palette,
+            presets,
+            string.Join(",", ov.Thresholds),
+            val =>
+            {
+                this.S.SetProviderQuotaWarning(entry.Provider, "custom", thresholds: ParseThresholds(val));
+                this.Save();
+                this.ShowPane();
+            },
+            enabled: this.S.QuotaWarningNotificationsEnabled,
+            minWidth: 112);
 
         var lblWk = MenuElements.Text(L("windows_alert_weekly_short"), Typography.Footnote, this.palette.Secondary);
         lblWk.VerticalAlignment = VerticalAlignment.Center;
         lblWk.Margin = new Thickness(14, 0, 6, 0);
-        var comboWk = new ComboBox { MinWidth = 104, Height = 28, FontFamily = Typography.Family, FontSize = Typography.Body };
-        foreach (var (_, label) in presets) comboWk.Items.Add(label);
         var wkList = ov.WeeklyThresholds ?? ov.Thresholds;
-        comboWk.SelectedIndex = Math.Max(0, Array.FindIndex(presets, item => item.Key == string.Join(",", wkList)));
-        comboWk.SelectionChanged += (_, _) =>
-        {
-            if (comboWk.SelectedIndex < 0) return;
-            this.S.SetProviderQuotaWarning(entry.Provider, "custom", weeklyThresholds: ParseThresholds(presets[comboWk.SelectedIndex].Key));
-            this.Save();
-            this.ShowPane();
-        };
+        var dropWk = FormBuilder.BuildDropdown(
+            this.palette,
+            presets,
+            string.Join(",", wkList),
+            val =>
+            {
+                this.S.SetProviderQuotaWarning(entry.Provider, "custom", weeklyThresholds: ParseThresholds(val));
+                this.Save();
+                this.ShowPane();
+            },
+            enabled: this.S.QuotaWarningNotificationsEnabled,
+            minWidth: 112);
 
         qCustomRow.Children.Add(lbl5h);
-        qCustomRow.Children.Add(combo5h);
+        qCustomRow.Children.Add(drop5h);
         qCustomRow.Children.Add(lblWk);
-        qCustomRow.Children.Add(comboWk);
+        qCustomRow.Children.Add(dropWk);
         qStack.Children.Add(qCustomRow);
         section.Custom(qStack);
     }

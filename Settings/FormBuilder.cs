@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using CodexBar.Windows.Menu;
 using CodexBar.Windows.Platform;
 
@@ -86,6 +88,204 @@ public sealed class FormBuilder
     }
 
     public void Add(UIElement element) => this.Root.Children.Add(element);
+
+    /// Clean custom Fluent dropdown replacing native WPF ComboBox (no clipped text, no legacy focus chrome).
+    public static FrameworkElement BuildDropdown<T>(
+        Palette palette,
+        IEnumerable<(T Value, string Label)> options,
+        T selected,
+        Action<T> changed,
+        bool enabled = true,
+        double minWidth = 156)
+    {
+        var items = options.ToList();
+        var current = items.FirstOrDefault(item => EqualityComparer<T>.Default.Equals(item.Value, selected));
+        var currentLabel = current.Label ?? items.FirstOrDefault().Label ?? "";
+
+        var bgNormal = palette.IsDark
+            ? Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0xE8, 0xFF, 0xFF, 0xFF);
+        var bgHover = palette.IsDark
+            ? Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
+        var popupBg = palette.IsDark
+            ? Color.FromRgb(0x26, 0x26, 0x28)
+            : Color.FromRgb(0xFC, 0xFC, 0xFD);
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var labelText = MenuElements.Text(currentLabel, Typography.Footnote + 0.5, palette.Primary);
+        labelText.VerticalAlignment = VerticalAlignment.Center;
+        labelText.TextTrimming = TextTrimming.CharacterEllipsis;
+        grid.Children.Add(labelText);
+
+        var chevron = new TextBlock
+        {
+            Text = "\uE70D",
+            FontFamily = Typography.Symbols,
+            FontSize = 10,
+            Foreground = Palette.Brush(palette.Secondary),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 1, 0, 0),
+        };
+        Grid.SetColumn(chevron, 1);
+        grid.Children.Add(chevron);
+
+        var trigger = new Border
+        {
+            MinWidth = minWidth,
+            Height = 30,
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(11, 0, 10, 0),
+            Background = Palette.Brush(bgNormal),
+            BorderBrush = Palette.Brush(palette.CardBorder),
+            BorderThickness = new Thickness(1),
+            Child = grid,
+            Cursor = enabled ? Cursors.Hand : Cursors.Arrow,
+            IsEnabled = enabled,
+            Opacity = enabled ? 1.0 : 0.45,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var popup = new Popup
+        {
+            PlacementTarget = trigger,
+            Placement = PlacementMode.Bottom,
+            VerticalOffset = 4,
+            StaysOpen = false,
+            AllowsTransparency = true,
+            PopupAnimation = PopupAnimation.Fade,
+        };
+
+        var listPanel = new StackPanel();
+        foreach (var (value, label) in items)
+        {
+            var isSelected = EqualityComparer<T>.Default.Equals(value, selected);
+            var itemGrid = new Grid();
+            itemGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            itemGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var itemText = MenuElements.Text(
+                label,
+                Typography.Footnote + 0.5,
+                isSelected ? palette.Primary : palette.Secondary,
+                isSelected ? FontWeights.Medium : FontWeights.Normal);
+            itemText.VerticalAlignment = VerticalAlignment.Center;
+            itemGrid.Children.Add(itemText);
+
+            if (isSelected)
+            {
+                var check = new TextBlock
+                {
+                    Text = "\uE73E",
+                    FontFamily = Typography.Symbols,
+                    FontSize = 11,
+                    Foreground = Palette.Brush(palette.AccentText),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(12, 0, 0, 0),
+                };
+                Grid.SetColumn(check, 1);
+                itemGrid.Children.Add(check);
+            }
+
+            var itemBg = isSelected ? Palette.Brush(palette.NavSelectionBackground) : Brushes.Transparent;
+            var rowBorder = new Border
+            {
+                MinHeight = 30,
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 1, 0, 1),
+                Background = itemBg,
+                Child = itemGrid,
+                Cursor = Cursors.Hand,
+            };
+            var captured = value;
+            rowBorder.MouseEnter += (_, _) =>
+            {
+                rowBorder.Background = Palette.Brush(palette.NavHoverBackground);
+                itemText.Foreground = Palette.Brush(palette.Primary);
+            };
+            rowBorder.MouseLeave += (_, _) =>
+            {
+                rowBorder.Background = itemBg;
+                itemText.Foreground = Palette.Brush(isSelected ? palette.Primary : palette.Secondary);
+            };
+            rowBorder.MouseLeftButtonUp += (_, args) =>
+            {
+                args.Handled = true;
+                popup.IsOpen = false;
+                if (!EqualityComparer<T>.Default.Equals(captured, selected))
+                {
+                    changed(captured);
+                }
+            };
+            listPanel.Children.Add(rowBorder);
+        }
+
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxHeight = 280,
+            Content = listPanel,
+            Focusable = false,
+        };
+
+        var popupCard = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = Palette.Brush(popupBg),
+            BorderBrush = Palette.Brush(palette.CardBorder),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(4),
+            Margin = new Thickness(6, 2, 6, 8),
+            Child = scroll,
+            Effect = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 16,
+                ShadowDepth = 4,
+                Opacity = palette.IsDark ? 0.45 : 0.14,
+            },
+        };
+        popup.Child = popupCard;
+
+        popup.Opened += (_, _) =>
+        {
+            popupCard.MinWidth = Math.Max(trigger.ActualWidth, minWidth);
+            trigger.BorderBrush = Palette.Brush(palette.Accent);
+            chevron.Text = "\uE70E";
+        };
+        popup.Closed += (_, _) =>
+        {
+            trigger.BorderBrush = Palette.Brush(palette.CardBorder);
+            trigger.Background = Palette.Brush(bgNormal);
+            chevron.Text = "\uE70D";
+        };
+
+        trigger.MouseEnter += (_, _) =>
+        {
+            if (!trigger.IsEnabled) return;
+            trigger.Background = Palette.Brush(bgHover);
+        };
+        trigger.MouseLeave += (_, _) =>
+        {
+            if (!popup.IsOpen)
+            {
+                trigger.Background = Palette.Brush(bgNormal);
+            }
+        };
+        trigger.MouseLeftButtonUp += (_, args) =>
+        {
+            if (!trigger.IsEnabled) return;
+            args.Handled = true;
+            popup.IsOpen = !popup.IsOpen;
+        };
+
+        return trigger;
+    }
 
     /// Clean inline segmented pill control for 2-3 mutually exclusive choices.
     public static FrameworkElement BuildSegmented<T>(
@@ -428,24 +628,11 @@ public sealed class Section
         return seg;
     }
 
-    public ComboBox Picker<T>(string title, string? subtitle, IEnumerable<(T Value, string Label)> options, T selected, Action<T> changed, bool enabled = true)
+    public FrameworkElement Picker<T>(string title, string? subtitle, IEnumerable<(T Value, string Label)> options, T selected, Action<T> changed, bool enabled = true)
     {
-        var items = options.ToList();
-        var combo = new ComboBox { MinWidth = 176, Height = 30, FontFamily = Typography.Family, FontSize = Typography.Body, IsEnabled = enabled };
-        foreach (var (_, label) in items)
-        {
-            combo.Items.Add(label);
-        }
-        combo.SelectedIndex = Math.Max(0, items.FindIndex(item => EqualityComparer<T>.Default.Equals(item.Value, selected)));
-        combo.SelectionChanged += (_, _) =>
-        {
-            if (combo.SelectedIndex >= 0)
-            {
-                changed(items[combo.SelectedIndex].Value);
-            }
-        };
-        this.Row(title, subtitle, combo, enabled);
-        return combo;
+        var dropdown = FormBuilder.BuildDropdown(this.palette, options, selected, changed, enabled, minWidth: 176);
+        this.Row(title, subtitle, dropdown, enabled);
+        return dropdown;
     }
 
     public void Text(string text, Color? color = null)
