@@ -184,6 +184,42 @@ public sealed class SettingsWindow : Window
         }
         this.sidebarRows.Children.Clear();
 
+        // Compact Quo brand header at the top of the sidebar
+        var brand = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(16, 4, 16, 14),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        try
+        {
+            var logo = new Image
+            {
+                Source = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/Quo.png")),
+                Width = 20,
+                Height = 20,
+                Margin = new Thickness(0, 0, 9, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            RenderOptions.SetBitmapScalingMode(logo, BitmapScalingMode.HighQuality);
+            brand.Children.Add(logo);
+        }
+        catch (IOException)
+        {
+        }
+        brand.Children.Add(MenuElements.Text("Quo", 15, this.palette.Primary, FontWeights.SemiBold));
+        var verBadge = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = Palette.Brush(this.palette.Fill),
+            Padding = new Thickness(5, 1, 5, 1),
+            Margin = new Thickness(7, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = MenuElements.Text($"v{AppController.Version}", Typography.Caption - 1, this.palette.Tertiary),
+        };
+        brand.Children.Add(verBadge);
+        this.sidebarRows.Children.Add(brand);
+
         foreach (var pane in this.AppPanes())
         {
             this.sidebarRows.Children.Add(this.NavRow(pane.Key, pane.Title, pane.Glyph));
@@ -737,17 +773,33 @@ public sealed class SettingsWindow : Window
         });
 
         var footer = new DockPanel { Margin = new Thickness(4, 4, 4, 0) };
-        var quit = new Button { Content = L("quit_app"), Padding = new Thickness(12, 3, 12, 3) };
-        quit.Click += (_, _) => this.controller.Quit();
+        var quit = FormBuilder.BuildPillButton(this.palette, L("quit_app"), "\uE7E8", () => this.controller.Quit(), ghost: true, danger: true);
         DockPanel.SetDock(quit, Dock.Right);
         footer.Children.Add(quit);
-        footer.Children.Add(MenuElements.Text(L("version_format", AppController.Version), Typography.Footnote, this.palette.Secondary));
+        var verText = MenuElements.Text(L("version_format", AppController.Version), Typography.Footnote, this.palette.Tertiary);
+        verText.VerticalAlignment = VerticalAlignment.Center;
+        footer.Children.Add(verText);
         form.Add(footer);
     }
 
     private void UsageSpend(FormBuilder form)
     {
-        form.Title(L("tab_usage_spend"));
+        var store = this.controller.Store;
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 18) };
+        if (this.S.TokenCostUsageEnabled)
+        {
+            var refreshBtn = FormBuilder.BuildPillButton(
+                this.palette,
+                store.IsRefreshingCost ? $"{L("Refreshing")}…" : L("Refresh"),
+                "\uE72C",
+                () => _ = store.RefreshCostAsync(force: true),
+                enabled: !store.IsRefreshingCost);
+            DockPanel.SetDock(refreshBtn, Dock.Right);
+            header.Children.Add(refreshBtn);
+        }
+        header.Children.Add(MenuElements.Text(L("tab_usage_spend"), 24, this.palette.Primary, FontWeights.SemiBold));
+        form.Add(header);
+
         var section = form.Section(L("section_cost_summary"), L("cost_data_explanation"));
         section.Toggle(L("cost_summary_title"), L("show_cost_summary_subtitle"), this.S.TokenCostUsageEnabled, on =>
         {
@@ -755,47 +807,14 @@ public sealed class SettingsWindow : Window
             this.Save();
             if (on)
             {
-                _ = this.controller.Store.RefreshCostAsync(force: true);
+                _ = store.RefreshCostAsync(force: true);
             }
+            this.ShowPane();
         });
         if (!this.S.TokenCostUsageEnabled)
         {
             return;
         }
-        var status = form.Section();
-        var store = this.controller.Store;
-        foreach (var entry in store.EnabledProviders().Where(item => item.SupportsTokenCost))
-        {
-            string line;
-            if (store.IsRefreshingCost)
-            {
-                line = L("cost_status_fetching", entry.DisplayName, "…");
-            }
-            else if (store.Cost(entry.Provider) is { } cost && cost.Error == null)
-            {
-                var updated = cost.UpdatedAt.HasValue ? UsageFormatter.UpdatedString(cost.UpdatedAt.Value, DateTimeOffset.Now) : "—";
-                var window = cost.HistoryDays.HasValue ? L("Last %d days", cost.HistoryDays.Value) : L("Last 30 days");
-                var spend = cost.Last30DaysCostUSD.HasValue ? UsageFormatter.CurrencyString(cost.Last30DaysCostUSD.Value, cost.CurrencyCode ?? "USD") : "—";
-                line = L("cost_status_snapshot", entry.DisplayName, updated, window, spend);
-            }
-            else if (store.Cost(entry.Provider)?.Error is { } error)
-            {
-                line = L("cost_status_error", entry.DisplayName, error.Message);
-            }
-            else if (store.CostError is { } costError)
-            {
-                line = L("cost_status_error", entry.DisplayName, costError);
-            }
-            else
-            {
-                line = L("cost_status_no_data", entry.DisplayName);
-            }
-            status.Text(line);
-        }
-        var refresh = new Button { Content = L("Refresh"), Padding = new Thickness(12, 3, 12, 3), HorizontalAlignment = HorizontalAlignment.Left };
-        refresh.Click += (_, _) => _ = this.controller.Store.RefreshCostAsync(force: true);
-        refresh.Margin = new Thickness(0, 0, 0, 18);
-        form.Add(refresh);
 
         foreach (var entry in store.EnabledProviders().Where(item => item.SupportsTokenCost))
         {
@@ -811,37 +830,72 @@ public sealed class SettingsWindow : Window
         }
     }
 
-    /// Per-provider spend dashboard: KPIs, GitHub-style daily token activity grid, and model mix.
+    /// Per-provider spend dashboard: brand header, Bento KPI tiles, daily token activity grid, and model/key mix.
     private void SpendDashboard(FormBuilder form, ProviderCatalogEntry entry, CostPayload cost)
     {
         var currency = cost.CurrencyCode ?? "USD";
         var windowLabel = cost.HistoryLabel != null ? L(cost.HistoryLabel) : L("Last %d days", cost.HistoryDays ?? 30);
         var brandColor = CardModelBuilder.BrandColor(entry);
-        var section = form.Section(entry.DisplayName);
 
-        var kpis = new UniformGrid { Columns = 3 };
-        FrameworkElement Kpi(string title, string value, string? detail)
+        var groupHeader = new DockPanel();
+        if (cost.UpdatedAt is { } updatedAt)
         {
-            var panel = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
-            panel.Children.Add(MenuElements.Text(title, Typography.Footnote, this.palette.Secondary));
-            panel.Children.Add(MenuElements.Text(value, 18, this.palette.Primary, FontWeights.SemiBold));
+            var updText = MenuElements.Text(UsageFormatter.UpdatedString(updatedAt, DateTimeOffset.Now), Typography.Caption, this.palette.Tertiary);
+            updText.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(updText, Dock.Right);
+            groupHeader.Children.Add(updText);
+        }
+        var headerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        headerLeft.Children.Add(new Image
+        {
+            Source = ProviderIcons.Template(entry.IconResourceName, brandColor),
+            Width = 15,
+            Height = 15,
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        headerLeft.Children.Add(MenuElements.Text(entry.DisplayName, Typography.Body, this.palette.Primary, FontWeights.SemiBold));
+        groupHeader.Children.Add(headerLeft);
+
+        var section = form.SectionWithHeader(groupHeader);
+
+        var tileBg = this.palette.IsDark
+            ? Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x07, 0x00, 0x00, 0x00);
+        var kpis = new UniformGrid { Columns = 3 };
+        FrameworkElement KpiTile(string title, string value, string? detail, int index)
+        {
+            var panel = new StackPanel();
+            panel.Children.Add(MenuElements.Text(title, Typography.Caption, this.palette.Secondary));
+            var valText = MenuElements.Text(value, 18, this.palette.Primary, FontWeights.SemiBold);
+            valText.Margin = new Thickness(0, 3, 0, 0);
+            panel.Children.Add(valText);
             if (detail != null)
             {
-                panel.Children.Add(MenuElements.Text(detail, Typography.Footnote, this.palette.Secondary));
+                var detText = MenuElements.Text(detail, Typography.Caption, this.palette.Tertiary);
+                detText.Margin = new Thickness(0, 2, 0, 0);
+                panel.Children.Add(detText);
             }
-            return panel;
+            return new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Background = Palette.Brush(tileBg),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(index == 0 ? 0 : 4, 0, index == 2 ? 0 : 4, 0),
+                Child = panel,
+            };
         }
-        kpis.Children.Add(Kpi(L("Today"),
+        kpis.Children.Add(KpiTile(L("Today"),
             cost.SessionCostUSD.HasValue ? UsageFormatter.CurrencyString(cost.SessionCostUSD.Value, currency) : "—",
-            cost.SessionTokens.HasValue ? L("%@ tokens", UsageFormatter.TokenCountString(cost.SessionTokens.Value)) : null));
-        kpis.Children.Add(Kpi(windowLabel,
+            cost.SessionTokens.HasValue ? L("%@ tokens", UsageFormatter.TokenCountString(cost.SessionTokens.Value)) : null, 0));
+        kpis.Children.Add(KpiTile(windowLabel,
             cost.Last30DaysCostUSD.HasValue ? UsageFormatter.CurrencyString(cost.Last30DaysCostUSD.Value, currency) : "—",
-            cost.Last30DaysTokens.HasValue ? L("%@ tokens", UsageFormatter.TokenCountString(cost.Last30DaysTokens.Value)) : null));
+            cost.Last30DaysTokens.HasValue ? L("%@ tokens", UsageFormatter.TokenCountString(cost.Last30DaysTokens.Value)) : null, 1));
         var activeDays = cost.Daily.Count(day => (day.TotalTokens ?? 0) > 0 || (day.TotalCost ?? 0) > 0);
         var average = activeDays > 0 && cost.Last30DaysCostUSD.HasValue ? cost.Last30DaysCostUSD.Value / activeDays : (double?)null;
-        kpis.Children.Add(Kpi(L("Avg / active day"),
+        kpis.Children.Add(KpiTile(L("Avg / active day"),
             average.HasValue ? UsageFormatter.CurrencyString(average.Value, currency) : "—",
-            L("%d active days", activeDays)));
+            L("%d active days", activeDays), 2));
         section.Custom(kpis);
 
         var activity = this.BuildActivityDays(entry.Provider, cost);
@@ -1023,77 +1077,80 @@ public sealed class SettingsWindow : Window
 
     private void Notifications(FormBuilder form)
     {
-        form.Title(L("tab_notifications"));
-        var alerts = form.Section(L("section_alerts"));
-        alerts.Toggle(L("threshold_warnings_title"), L("quota_warning_notifications_subtitle"), this.S.QuotaWarningNotificationsEnabled, on =>
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 18) };
+        var testBtn = FormBuilder.BuildPillButton(
+            this.palette,
+            L("windows_test_notification_button"),
+            "\uEA8F",
+            () => this.controller.SendTestNotification(),
+            enabled: this.S.QuotaWarningNotificationsEnabled);
+        DockPanel.SetDock(testBtn, Dock.Right);
+        header.Children.Add(testBtn);
+        header.Children.Add(MenuElements.Text(L("tab_notifications"), 24, this.palette.Primary, FontWeights.SemiBold));
+        form.Add(header);
+
+        var master = form.Section();
+        master.Toggle(L("threshold_warnings_title"), L("quota_warning_notifications_subtitle"), this.S.QuotaWarningNotificationsEnabled, on =>
         {
             this.S.QuotaWarningNotificationsEnabled = on;
             this.Save();
             this.ShowPane();
         });
+
         var presets = ThresholdPresets();
-        alerts.Picker(L("windows_alert_5h_title"), null, presets, string.Join(",", this.S.QuotaWarningThresholds), value =>
+        var globalRules = form.Section(L("section_alerts"));
+        globalRules.Picker(L("windows_alert_5h_title"), null, presets, string.Join(",", this.S.QuotaWarningThresholds), value =>
         {
             this.S.QuotaWarningThresholds = ParseThresholds(value);
             this.Save();
             this.ShowPane();
         }, enabled: this.S.QuotaWarningNotificationsEnabled);
-        alerts.Picker(L("windows_alert_weekly_title"), null, presets, string.Join(",", this.S.EffectiveGlobalWeeklyThresholds()), value =>
+        globalRules.Picker(L("windows_alert_weekly_title"), null, presets, string.Join(",", this.S.EffectiveGlobalWeeklyThresholds()), value =>
         {
             this.S.WeeklyQuotaWarningThresholds = ParseThresholds(value);
             this.Save();
             this.ShowPane();
         }, enabled: this.S.QuotaWarningNotificationsEnabled);
 
-        // Global amount alert for balance-based API providers (DeepSeek / dsh).
+        // Global amount alert for balance-based API providers (prefix-embedded ¥ inputs, auto-save on Enter/blur).
         var globalAmountRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var gBalLabel = MenuElements.Text(L("windows_alert_low_balance"), Typography.Footnote, this.palette.Secondary);
         gBalLabel.VerticalAlignment = VerticalAlignment.Center;
-        gBalLabel.Margin = new Thickness(0, 0, 4, 0);
-        var gBalBox = new TextBox
-        {
-            Width = 56,
-            Text = this.S.GlobalLowBalanceThreshold is > 0 ? this.S.GlobalLowBalanceThreshold.Value.ToString("0.##") : "",
-            VerticalContentAlignment = VerticalAlignment.Center,
-            IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-        };
+        gBalLabel.Margin = new Thickness(0, 0, 6, 0);
+        var gBalInput = FormBuilder.BuildPrefixedInput(
+            this.palette,
+            "¥",
+            this.S.GlobalLowBalanceThreshold is > 0 ? this.S.GlobalLowBalanceThreshold.Value.ToString("0.##") : "",
+            "0",
+            76,
+            val =>
+            {
+                this.S.GlobalLowBalanceThreshold = double.TryParse(val, out var b) && b > 0 ? b : null;
+                this.Save();
+                this.ShowPane();
+            },
+            enabled: this.S.QuotaWarningNotificationsEnabled);
         var gSpendLabel = MenuElements.Text(L("windows_alert_daily_spend"), Typography.Footnote, this.palette.Secondary);
         gSpendLabel.VerticalAlignment = VerticalAlignment.Center;
-        gSpendLabel.Margin = new Thickness(10, 0, 4, 0);
-        var gSpendBox = new TextBox
-        {
-            Width = 56,
-            Text = this.S.GlobalDailySpendThreshold is > 0 ? this.S.GlobalDailySpendThreshold.Value.ToString("0.##") : "",
-            VerticalContentAlignment = VerticalAlignment.Center,
-            IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-        };
-        var gSaveBtn = new Button
-        {
-            Content = L("windows_api_key_save"),
-            Padding = new Thickness(8, 3, 8, 3),
-            Margin = new Thickness(8, 0, 0, 0),
-            IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-        };
-        gSaveBtn.Click += (_, _) =>
-        {
-            this.S.GlobalLowBalanceThreshold = double.TryParse(gBalBox.Text.Trim(), out var b) && b > 0 ? b : null;
-            this.S.GlobalDailySpendThreshold = double.TryParse(gSpendBox.Text.Trim(), out var s) && s > 0 ? s : null;
-            this.Save();
-            this.ShowPane();
-        };
-        globalAmountRow.Children.Add(gBalLabel);
-        globalAmountRow.Children.Add(gBalBox);
-        globalAmountRow.Children.Add(gSpendLabel);
-        globalAmountRow.Children.Add(gSpendBox);
-        globalAmountRow.Children.Add(gSaveBtn);
-        alerts.Row(L("windows_alert_amount_global_title"), L("windows_alert_amount_global_subtitle"), globalAmountRow, enabled: this.S.QuotaWarningNotificationsEnabled);
-
-        alerts.Button(
-            L("windows_test_notification_title"),
-            L("windows_test_notification_subtitle"),
-            L("windows_test_notification_button"),
-            () => this.controller.SendTestNotification(),
+        gSpendLabel.Margin = new Thickness(12, 0, 6, 0);
+        var gSpendInput = FormBuilder.BuildPrefixedInput(
+            this.palette,
+            "¥",
+            this.S.GlobalDailySpendThreshold is > 0 ? this.S.GlobalDailySpendThreshold.Value.ToString("0.##") : "",
+            "0",
+            76,
+            val =>
+            {
+                this.S.GlobalDailySpendThreshold = double.TryParse(val, out var s) && s > 0 ? s : null;
+                this.Save();
+                this.ShowPane();
+            },
             enabled: this.S.QuotaWarningNotificationsEnabled);
+        globalAmountRow.Children.Add(gBalLabel);
+        globalAmountRow.Children.Add(gBalInput);
+        globalAmountRow.Children.Add(gSpendLabel);
+        globalAmountRow.Children.Add(gSpendInput);
+        globalRules.Row(L("windows_alert_amount_global_title"), L("windows_alert_amount_global_subtitle"), globalAmountRow, enabled: this.S.QuotaWarningNotificationsEnabled);
 
         var enabledProviders = this.controller.Store.EnabledProviders();
         if (enabledProviders.Count > 0)
@@ -1101,86 +1158,43 @@ public sealed class SettingsWindow : Window
             var perProvider = form.Section(L("windows_section_provider_alerts"), L("windows_provider_alert_footer"));
             foreach (var entry in enabledProviders)
             {
-                this.AddProviderAlertRow(perProvider, entry, entry.DisplayName);
+                this.AddProviderAlertRow(perProvider, entry, entry.DisplayName, showIcon: true);
             }
         }
     }
 
-    private void AddProviderAlertRow(Section section, ProviderCatalogEntry entry, string rowTitle)
+    private void AddProviderAlertRow(Section section, ProviderCatalogEntry entry, string rowTitle, bool showIcon = false)
     {
         var ov = this.S.GetProviderQuotaWarning(entry.Provider);
-        var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        FrameworkElement? leadingIcon = showIcon
+            ? new Image
+            {
+                Source = ProviderIcons.Template(entry.IconResourceName, CardModelBuilder.BrandColor(entry)),
+                Width = 16,
+                Height = 16,
+            }
+            : null;
+
+        var modeOptions = new[]
+        {
+            ("global", L("windows_alert_mode_global")),
+            ("custom", L("windows_alert_mode_custom")),
+            ("off", L("windows_alert_mode_off")),
+        };
+        var modeSeg = FormBuilder.BuildSegmented(
+            this.palette,
+            modeOptions,
+            ov.Mode,
+            newMode =>
+            {
+                this.S.SetProviderQuotaWarning(entry.Provider, newMode);
+                this.Save();
+                this.ShowPane();
+            },
+            enabled: this.S.QuotaWarningNotificationsEnabled);
 
         if (entry.BalanceOnly)
         {
-            var modeCombo = new ComboBox
-            {
-                MinWidth = 96,
-                FontFamily = Typography.Family,
-                FontSize = Typography.Body,
-                IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-            };
-            var modes = new[]
-            {
-                ("global", L("windows_alert_mode_global")),
-                ("custom", L("windows_alert_mode_custom")),
-                ("off", L("windows_alert_mode_off")),
-            };
-            foreach (var (_, label) in modes) modeCombo.Items.Add(label);
-            modeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(modes, item => item.Item1 == ov.Mode));
-            modeCombo.SelectionChanged += (_, _) =>
-            {
-                if (modeCombo.SelectedIndex < 0) return;
-                this.S.SetProviderQuotaWarning(entry.Provider, modes[modeCombo.SelectedIndex].Item1);
-                this.Save();
-                this.ShowPane();
-            };
-            controls.Children.Add(modeCombo);
-
-            if (ov.Mode == "custom")
-            {
-                var balLabel = MenuElements.Text(L("windows_alert_low_balance"), Typography.Footnote, this.palette.Secondary);
-                balLabel.VerticalAlignment = VerticalAlignment.Center;
-                balLabel.Margin = new Thickness(8, 0, 4, 0);
-                var balBox = new TextBox
-                {
-                    Width = 54,
-                    Text = ov.LowBalanceThreshold is > 0 ? ov.LowBalanceThreshold.Value.ToString("0.##") : "",
-                    VerticalContentAlignment = VerticalAlignment.Center,
-                    IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-                };
-                var spendLabel = MenuElements.Text(L("windows_alert_daily_spend"), Typography.Footnote, this.palette.Secondary);
-                spendLabel.VerticalAlignment = VerticalAlignment.Center;
-                spendLabel.Margin = new Thickness(8, 0, 4, 0);
-                var spendBox = new TextBox
-                {
-                    Width = 54,
-                    Text = ov.DailySpendThreshold is > 0 ? ov.DailySpendThreshold.Value.ToString("0.##") : "",
-                    VerticalContentAlignment = VerticalAlignment.Center,
-                    IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-                };
-                var saveBtn = new Button
-                {
-                    Content = L("windows_api_key_save"),
-                    Padding = new Thickness(8, 3, 8, 3),
-                    Margin = new Thickness(6, 0, 0, 0),
-                    IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-                };
-                saveBtn.Click += (_, _) =>
-                {
-                    double? lowBal = double.TryParse(balBox.Text.Trim(), out var b) && b > 0 ? b : null;
-                    double? maxSpend = double.TryParse(spendBox.Text.Trim(), out var s) && s > 0 ? s : null;
-                    this.S.SetProviderQuotaWarning(entry.Provider, "custom", lowBalanceThreshold: lowBal, dailySpendThreshold: maxSpend, updateAmounts: true);
-                    this.Save();
-                    this.ShowPane();
-                };
-                controls.Children.Add(balLabel);
-                controls.Children.Add(balBox);
-                controls.Children.Add(spendLabel);
-                controls.Children.Add(spendBox);
-                controls.Children.Add(saveBtn);
-            }
-
             static string AmountSummary(double? lowBal, double? dailySpend)
             {
                 var parts = new List<string>();
@@ -1195,90 +1209,68 @@ public sealed class SettingsWindow : Window
                 "custom" => AmountSummary(ov.LowBalanceThreshold, ov.DailySpendThreshold),
                 _ => $"{L("windows_alert_mode_global")} ({AmountSummary(this.S.GlobalLowBalanceThreshold, this.S.GlobalDailySpendThreshold)})",
             };
-            section.Row(rowTitle, balSub, controls, enabled: this.S.QuotaWarningNotificationsEnabled);
-            return;
-        }
 
-        var quotaModeCombo = new ComboBox
-        {
-            MinWidth = 96,
-            FontFamily = Typography.Family,
-            FontSize = Typography.Body,
-            IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-        };
-        var quotaModes = new[]
-        {
-            ("global", L("windows_alert_mode_global")),
-            ("custom", L("windows_alert_mode_custom")),
-            ("off", L("windows_alert_mode_off")),
-        };
-        foreach (var (_, label) in quotaModes)
-        {
-            quotaModeCombo.Items.Add(label);
-        }
-        quotaModeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(quotaModes, item => item.Item1 == ov.Mode));
-        quotaModeCombo.SelectionChanged += (_, _) =>
-        {
-            if (quotaModeCombo.SelectedIndex < 0)
+            if (ov.Mode != "custom")
             {
+                section.Row(rowTitle, balSub, modeSeg, enabled: this.S.QuotaWarningNotificationsEnabled, leadingIcon: leadingIcon);
                 return;
             }
-            this.S.SetProviderQuotaWarning(entry.Provider, quotaModes[quotaModeCombo.SelectedIndex].Item1);
-            this.Save();
-            this.ShowPane();
-        };
-        controls.Children.Add(quotaModeCombo);
 
-        var presets = ThresholdPresets();
-        if (ov.Mode == "custom")
-        {
-            var lbl5h = MenuElements.Text(L("windows_alert_5h_short"), Typography.Footnote, this.palette.Secondary);
-            lbl5h.VerticalAlignment = VerticalAlignment.Center;
-            lbl5h.Margin = new Thickness(8, 0, 4, 0);
-            var combo5h = new ComboBox
+            var stack = new StackPanel { IsEnabled = this.S.QuotaWarningNotificationsEnabled, Opacity = this.S.QuotaWarningNotificationsEnabled ? 1.0 : 0.45 };
+            var top = new DockPanel();
+            DockPanel.SetDock(modeSeg, Dock.Right);
+            top.Children.Add(modeSeg);
+            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (leadingIcon != null)
             {
-                MinWidth = 96,
-                FontFamily = Typography.Family,
-                FontSize = Typography.Body,
-                IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-            };
-            foreach (var (_, label) in presets) combo5h.Items.Add(label);
-            var key5h = string.Join(",", ov.Thresholds);
-            combo5h.SelectedIndex = Math.Max(0, Array.FindIndex(presets, item => item.Key == key5h));
-            combo5h.SelectionChanged += (_, _) =>
-            {
-                if (combo5h.SelectedIndex < 0) return;
-                this.S.SetProviderQuotaWarning(entry.Provider, "custom", thresholds: ParseThresholds(presets[combo5h.SelectedIndex].Key));
-                this.Save();
-                this.ShowPane();
-            };
+                leadingIcon.Margin = new Thickness(0, 0, 12, 0);
+                left.Children.Add(leadingIcon);
+            }
+            var titleStack = new StackPanel();
+            titleStack.Children.Add(MenuElements.Text(rowTitle, Typography.Body, this.palette.Primary));
+            titleStack.Children.Add(MenuElements.Text(balSub, Typography.Footnote, this.palette.Secondary));
+            left.Children.Add(titleStack);
+            top.Children.Add(left);
+            stack.Children.Add(top);
 
-            var lblWk = MenuElements.Text(L("windows_alert_weekly_short"), Typography.Footnote, this.palette.Secondary);
-            lblWk.VerticalAlignment = VerticalAlignment.Center;
-            lblWk.Margin = new Thickness(8, 0, 4, 0);
-            var comboWk = new ComboBox
-            {
-                MinWidth = 96,
-                FontFamily = Typography.Family,
-                FontSize = Typography.Body,
-                IsEnabled = this.S.QuotaWarningNotificationsEnabled,
-            };
-            foreach (var (_, label) in presets) comboWk.Items.Add(label);
-            var wkList = ov.WeeklyThresholds ?? ov.Thresholds;
-            var keyWk = string.Join(",", wkList);
-            comboWk.SelectedIndex = Math.Max(0, Array.FindIndex(presets, item => item.Key == keyWk));
-            comboWk.SelectionChanged += (_, _) =>
-            {
-                if (comboWk.SelectedIndex < 0) return;
-                this.S.SetProviderQuotaWarning(entry.Provider, "custom", weeklyThresholds: ParseThresholds(presets[comboWk.SelectedIndex].Key));
-                this.Save();
-                this.ShowPane();
-            };
-
-            controls.Children.Add(lbl5h);
-            controls.Children.Add(combo5h);
-            controls.Children.Add(lblWk);
-            controls.Children.Add(comboWk);
+            var customRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(showIcon ? 28 : 0, 10, 0, 0) };
+            var balLbl = MenuElements.Text(L("windows_alert_low_balance"), Typography.Footnote, this.palette.Secondary);
+            balLbl.VerticalAlignment = VerticalAlignment.Center;
+            balLbl.Margin = new Thickness(0, 0, 6, 0);
+            var balInput = FormBuilder.BuildPrefixedInput(
+                this.palette, "¥",
+                ov.LowBalanceThreshold is > 0 ? ov.LowBalanceThreshold.Value.ToString("0.##") : "",
+                "0", 80,
+                val =>
+                {
+                    double? lowBal = double.TryParse(val, out var b) && b > 0 ? b : null;
+                    this.S.SetProviderQuotaWarning(entry.Provider, "custom", lowBalanceThreshold: lowBal, dailySpendThreshold: ov.DailySpendThreshold, updateAmounts: true);
+                    this.Save();
+                    this.ShowPane();
+                },
+                enabled: this.S.QuotaWarningNotificationsEnabled);
+            var spendLbl = MenuElements.Text(L("windows_alert_daily_spend"), Typography.Footnote, this.palette.Secondary);
+            spendLbl.VerticalAlignment = VerticalAlignment.Center;
+            spendLbl.Margin = new Thickness(14, 0, 6, 0);
+            var spendInput = FormBuilder.BuildPrefixedInput(
+                this.palette, "¥",
+                ov.DailySpendThreshold is > 0 ? ov.DailySpendThreshold.Value.ToString("0.##") : "",
+                "0", 80,
+                val =>
+                {
+                    double? maxSpend = double.TryParse(val, out var s) && s > 0 ? s : null;
+                    this.S.SetProviderQuotaWarning(entry.Provider, "custom", lowBalanceThreshold: ov.LowBalanceThreshold, dailySpendThreshold: maxSpend, updateAmounts: true);
+                    this.Save();
+                    this.ShowPane();
+                },
+                enabled: this.S.QuotaWarningNotificationsEnabled);
+            customRow.Children.Add(balLbl);
+            customRow.Children.Add(balInput);
+            customRow.Children.Add(spendLbl);
+            customRow.Children.Add(spendInput);
+            stack.Children.Add(customRow);
+            section.Custom(stack);
+            return;
         }
 
         var global5h = ThresholdSummary(this.S.QuotaWarningThresholds);
@@ -1290,7 +1282,67 @@ public sealed class SettingsWindow : Window
             "custom" => $"{L("windows_alert_5h_short")}: {ThresholdSummary(ov.Thresholds)} · {L("windows_alert_weekly_short")}: {customWk}",
             _ => $"{L("windows_alert_mode_global")} ({L("windows_alert_5h_short")}: {global5h} · {L("windows_alert_weekly_short")}: {globalWk})",
         };
-        section.Row(rowTitle, subtitle, controls, enabled: this.S.QuotaWarningNotificationsEnabled);
+
+        if (ov.Mode != "custom")
+        {
+            section.Row(rowTitle, subtitle, modeSeg, enabled: this.S.QuotaWarningNotificationsEnabled, leadingIcon: leadingIcon);
+            return;
+        }
+
+        var qStack = new StackPanel { IsEnabled = this.S.QuotaWarningNotificationsEnabled, Opacity = this.S.QuotaWarningNotificationsEnabled ? 1.0 : 0.45 };
+        var qTop = new DockPanel();
+        DockPanel.SetDock(modeSeg, Dock.Right);
+        qTop.Children.Add(modeSeg);
+        var qLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (leadingIcon != null)
+        {
+            leadingIcon.Margin = new Thickness(0, 0, 12, 0);
+            qLeft.Children.Add(leadingIcon);
+        }
+        var qTitles = new StackPanel();
+        qTitles.Children.Add(MenuElements.Text(rowTitle, Typography.Body, this.palette.Primary));
+        qTitles.Children.Add(MenuElements.Text(subtitle, Typography.Footnote, this.palette.Secondary));
+        qLeft.Children.Add(qTitles);
+        qTop.Children.Add(qLeft);
+        qStack.Children.Add(qTop);
+
+        var presets = ThresholdPresets();
+        var qCustomRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(showIcon ? 28 : 0, 10, 0, 0) };
+        var lbl5h = MenuElements.Text(L("windows_alert_5h_short"), Typography.Footnote, this.palette.Secondary);
+        lbl5h.VerticalAlignment = VerticalAlignment.Center;
+        lbl5h.Margin = new Thickness(0, 0, 6, 0);
+        var combo5h = new ComboBox { MinWidth = 104, Height = 28, FontFamily = Typography.Family, FontSize = Typography.Body };
+        foreach (var (_, label) in presets) combo5h.Items.Add(label);
+        combo5h.SelectedIndex = Math.Max(0, Array.FindIndex(presets, item => item.Key == string.Join(",", ov.Thresholds)));
+        combo5h.SelectionChanged += (_, _) =>
+        {
+            if (combo5h.SelectedIndex < 0) return;
+            this.S.SetProviderQuotaWarning(entry.Provider, "custom", thresholds: ParseThresholds(presets[combo5h.SelectedIndex].Key));
+            this.Save();
+            this.ShowPane();
+        };
+
+        var lblWk = MenuElements.Text(L("windows_alert_weekly_short"), Typography.Footnote, this.palette.Secondary);
+        lblWk.VerticalAlignment = VerticalAlignment.Center;
+        lblWk.Margin = new Thickness(14, 0, 6, 0);
+        var comboWk = new ComboBox { MinWidth = 104, Height = 28, FontFamily = Typography.Family, FontSize = Typography.Body };
+        foreach (var (_, label) in presets) comboWk.Items.Add(label);
+        var wkList = ov.WeeklyThresholds ?? ov.Thresholds;
+        comboWk.SelectedIndex = Math.Max(0, Array.FindIndex(presets, item => item.Key == string.Join(",", wkList)));
+        comboWk.SelectionChanged += (_, _) =>
+        {
+            if (comboWk.SelectedIndex < 0) return;
+            this.S.SetProviderQuotaWarning(entry.Provider, "custom", weeklyThresholds: ParseThresholds(presets[comboWk.SelectedIndex].Key));
+            this.Save();
+            this.ShowPane();
+        };
+
+        qCustomRow.Children.Add(lbl5h);
+        qCustomRow.Children.Add(combo5h);
+        qCustomRow.Children.Add(lblWk);
+        qCustomRow.Children.Add(comboWk);
+        qStack.Children.Add(qCustomRow);
+        section.Custom(qStack);
     }
 
     private void TrayAndMenu(FormBuilder form)
@@ -1356,13 +1408,22 @@ public sealed class SettingsWindow : Window
         var opacityLabel = new TextBlock
         {
             Text = $"{Math.Clamp(this.S.PanelOpacityPercent, 10, 95)}%",
-            Width = 36,
-            TextAlignment = TextAlignment.Right,
+            TextAlignment = TextAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0),
-            Foreground = Palette.Brush(this.palette.Secondary),
+            Foreground = Palette.Brush(this.palette.Primary),
             FontFamily = Typography.Family,
-            FontSize = Typography.Body,
+            FontSize = Typography.Footnote,
+            FontWeight = FontWeights.Medium,
+        };
+        var opacityBadge = new Border
+        {
+            Width = 42,
+            Height = 24,
+            CornerRadius = new CornerRadius(5),
+            Background = Palette.Brush(this.palette.Fill),
+            Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = opacityLabel,
         };
         var opacitySlider = new Slider
         {
@@ -1371,7 +1432,7 @@ public sealed class SettingsWindow : Window
             TickFrequency = 5,
             IsSnapToTickEnabled = false,
             Value = Math.Clamp(this.S.PanelOpacityPercent, 10, 95),
-            Width = 140,
+            Width = 156,
             VerticalAlignment = VerticalAlignment.Center,
         };
         opacitySlider.ValueChanged += (_, args) =>
@@ -1385,12 +1446,12 @@ public sealed class SettingsWindow : Window
                 this.Save();
             }
         };
-        opacityRow.Children.Add(opacityLabel);
+        opacityRow.Children.Add(opacityBadge);
         opacityRow.Children.Add(opacitySlider);
         tray.Row(L("windows_panel_opacity_title"), L("windows_panel_opacity_subtitle"), opacityRow);
 
         var usage = form.Section(L("section_usage"));
-        usage.Picker(L("usage_bars_fill_title"), null, new[]
+        usage.Segmented(L("usage_bars_fill_title"), null, new[]
         {
             (false, L("usage_bars_fill_remaining")),
             (true, L("usage_bars_fill_used")),
@@ -1398,6 +1459,7 @@ public sealed class SettingsWindow : Window
         {
             this.S.UsageBarsShowUsed = value;
             this.Save();
+            this.ShowPane();
         });
         usage.Toggle(L("show_quota_warning_markers_title"), L("show_quota_warning_markers_subtitle"), this.S.QuotaWarningMarkersVisible, on =>
         {
@@ -1409,7 +1471,7 @@ public sealed class SettingsWindow : Window
             this.S.PaceVisible = on;
             this.Save();
         });
-        usage.Picker(L("reset_times_title"), null, new[]
+        usage.Segmented(L("reset_times_title"), null, new[]
         {
             (false, L("reset_times_countdown")),
             (true, L("reset_times_clock")),
@@ -1417,10 +1479,11 @@ public sealed class SettingsWindow : Window
         {
             this.S.ResetTimesShowAbsolute = value;
             this.Save();
+            this.ShowPane();
         });
 
         var content = form.Section(L("section_content"));
-        content.Picker(L("switcher_rows_title"), L("Show provider icons in the switcher (otherwise show a weekly progress line)."), new[]
+        content.Segmented(L("switcher_rows_title"), L("Show provider icons in the switcher (otherwise show a weekly progress line)."), new[]
         {
             (true, L("switcher_rows_icons")),
             (false, L("switcher_rows_progress")),
@@ -1428,6 +1491,7 @@ public sealed class SettingsWindow : Window
         {
             this.S.SwitcherShowsIcons = value;
             this.Save();
+            this.ShowPane();
         });
         content.Toggle(L("show_provider_changelog_links_title"), null, this.S.ProviderChangelogLinksEnabled, on =>
         {
@@ -1498,8 +1562,7 @@ public sealed class SettingsWindow : Window
         links.Button(L("link_github"), "github.com/eamooooon/Quo", L("link_github"), () => AppController.OpenUrl("https://github.com/eamooooon/Quo"));
     }
 
-    /// Port of `ProviderDetailView` (PreferencesProviderDetailView.swift): header with info rows, the inline usage
-    /// section, the last fetch error, then connection fields and accounts.
+    /// Compact provider detail pane: brand Hero card → Bento usage grid → accounts → alerts → accent.
     private void ProviderPane(FormBuilder form, ProviderCatalogEntry entry)
     {
         var store = this.controller.Store;
@@ -1507,24 +1570,10 @@ public sealed class SettingsWindow : Window
         var model = this.controller.BuildCard(entry, this.palette);
 
         var head = form.Section();
-        head.Custom(this.ProviderHeaderRow(entry, payload));
-        head.Info(L("Source"), string.IsNullOrWhiteSpace(payload?.Source) ? "—" : payload!.Source);
-        if (!string.IsNullOrWhiteSpace(payload?.Version))
-        {
-            head.Info(L("Version"), payload!.Version!);
-        }
-        head.Info(L("Updated"), this.UpdatedText(entry, payload));
-        if (payload?.Status is { } status && status.Indicator != "unknown")
+        head.Custom(this.ProviderHeroHeader(entry, payload, model));
+        if (payload?.Status is { } status && status.Indicator is not ("unknown" or "none"))
         {
             head.Info(L("Status"), !string.IsNullOrWhiteSpace(status.Description) ? status.Description!.Trim() : StatusLabel(status.Indicator));
-        }
-        if (!string.IsNullOrWhiteSpace(model.Email))
-        {
-            head.Info(L("Account"), model.Email);
-        }
-        if (!string.IsNullOrWhiteSpace(model.PlanText))
-        {
-            head.Info(L("Plan"), model.PlanText!);
         }
 
         this.UsageSection(form, entry, model);
@@ -1539,22 +1588,16 @@ public sealed class SettingsWindow : Window
         if (cookieEditable)
         {
             var cookieSection = form.Section(L("provider_section_connection"), L("windows_cookie_header_hint"));
-            var cookieBox = new PasswordBox { MinWidth = 220 };
-            var saveCookie = new Button { Content = L("windows_api_key_save"), Padding = new Thickness(12, 3, 12, 3), Margin = new Thickness(8, 0, 0, 0) };
-            var cookieRow = new StackPanel { Orientation = Orientation.Horizontal };
-            cookieRow.Children.Add(cookieBox);
-            cookieRow.Children.Add(saveCookie);
-            cookieSection.Row(L("windows_cookie_header_title"), entry.ManualCookieConfigured ? L("windows_api_key_configured") : null, cookieRow);
-            saveCookie.Click += async (_, _) =>
+            var cookieBox = new PasswordBox { MinWidth = 220, Height = 28, VerticalContentAlignment = VerticalAlignment.Center };
+            var cookieRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var saveCookie = FormBuilder.BuildPillButton(this.palette, L("windows_api_key_save"), null, async () =>
             {
                 var header = cookieBox.Password.Trim();
                 if (header.Length == 0)
                 {
                     return;
                 }
-                saveCookie.IsEnabled = false;
                 var error = await store.SetCookieHeaderAsync(entry, header);
-                saveCookie.IsEnabled = true;
                 cookieBox.Clear();
                 if (error != null)
                 {
@@ -1564,7 +1607,11 @@ public sealed class SettingsWindow : Window
                 this.RebuildSidebar();
                 this.ShowPane();
                 _ = store.RefreshAsync();
-            };
+            }, accent: true);
+            saveCookie.Margin = new Thickness(8, 0, 0, 0);
+            cookieRow.Children.Add(cookieBox);
+            cookieRow.Children.Add(saveCookie);
+            cookieSection.Row(L("windows_cookie_header_title"), entry.ManualCookieConfigured ? L("windows_api_key_configured") : null, cookieRow);
         }
         else if (entry.WebSourceBlocked && !entry.SupportsAPIKey)
         {
@@ -2398,18 +2445,15 @@ public sealed class SettingsWindow : Window
                     }
                     var isViewing = string.Equals(store.SelectedDeepSeekKeyId, pk.KeyId, StringComparison.OrdinalIgnoreCase);
                     var keyId = pk.KeyId;
-                    var pkControls = new StackPanel { Orientation = Orientation.Horizontal };
-                    var viewBtn = new Button
-                    {
-                        Content = isViewing ? L("windows_scope_all") : L("windows_key_view"),
-                        Padding = new Thickness(10, 4, 10, 4),
-                    };
-                    viewBtn.Click += (_, _) =>
-                    {
-                        store.SelectDeepSeekKey(isViewing ? "all" : keyId);
-                        this.ShowPane();
-                    };
-                    pkControls.Children.Add(viewBtn);
+                    var viewBtn = this.PillActionButton(
+                        isViewing ? L("windows_scope_all") : L("windows_key_view"),
+                        null,
+                        () =>
+                        {
+                            store.SelectDeepSeekKey(isViewing ? "all" : keyId);
+                            this.ShowPane();
+                        },
+                        ghost: !isViewing);
 
                     var pkParts = new List<string> { isViewing ? L("windows_key_viewing") : L("windows_platform_synced") };
                     if (!string.IsNullOrEmpty(pk.SensitiveId))
@@ -2418,7 +2462,7 @@ public sealed class SettingsWindow : Window
                     }
                     pkParts.Add($"{UsageFormatter.TokenCountString(pk.TotalTokens)} token");
                     pkParts.Add(UsageFormatter.CurrencyString(pk.TotalCost, platformCurrency));
-                    section.Row(pk.KeyName, string.Join(" · ", pkParts), pkControls);
+                    section.Row(pk.KeyName, string.Join(" · ", pkParts), viewBtn);
                 }
             }
         }
@@ -2427,128 +2471,25 @@ public sealed class SettingsWindow : Window
         {
             var running = store.IsAntigravityLoginRunning;
             var subtitle = running ? L("windows_antigravity_login_waiting") : "Google OAuth";
-            section.Button(
-                L("windows_account_add"),
-                subtitle,
+            var addBtn = FormBuilder.BuildPillButton(
+                this.palette,
                 running ? L("windows_antigravity_login_waiting") : L("windows_account_add"),
+                "\uE710",
                 () => this.controller.RunLogin(entry),
+                accent: true,
                 enabled: !running);
+            section.Row(L("windows_account_add"), subtitle, addBtn);
         }
-        else if (entry.Provider == "codex")
+        else
         {
-            var actions = new StackPanel { Orientation = Orientation.Horizontal };
-            var loginBtn = new Button
-            {
-                Content = L("windows_account_add"),
-                Padding = new Thickness(12, 4, 12, 4),
-                Margin = new Thickness(0, 0, 8, 0),
-            };
-            loginBtn.Click += (_, _) => this.controller.RunLogin(entry);
-            var importBtn = new Button
-            {
-                Content = L("windows_account_import_codex"),
-                Padding = new Thickness(12, 4, 12, 4),
-            };
-            importBtn.Click += (_, _) =>
-            {
-                var imported = store.ImportCodexCliAccount();
-                if (imported != null)
-                {
-                    MessageBox.Show(this, L("windows_account_codex_imported", imported.DisplayName), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Information);
-                }
-                else
-                {
-                    MessageBox.Show(this, L("windows_account_codex_not_found"), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Information);
-                }
-                this.ShowPane();
-            };
-            actions.Children.Add(loginBtn);
-            actions.Children.Add(importBtn);
-            section.Row(L("windows_account_add"), "codex login", actions);
-        }
-        else if (entry.SupportsAPIKey)
-        {
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var labelBox = new TextBox
-            {
-                Width = 112,
-                VerticalContentAlignment = VerticalAlignment.Center,
-            };
-            var labelPlaceholder = MenuElements.Text(L("windows_account_label_placeholder"), Typography.Footnote, this.palette.Tertiary);
-            labelPlaceholder.IsHitTestVisible = false;
-            labelPlaceholder.VerticalAlignment = VerticalAlignment.Center;
-            labelPlaceholder.Margin = new Thickness(8, 0, 4, 0);
-            labelBox.TextChanged += (_, _) =>
-                labelPlaceholder.Visibility = labelBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            var labelHost = new Grid { Margin = new Thickness(0, 0, 6, 0) };
-            labelHost.Children.Add(labelBox);
-            labelHost.Children.Add(labelPlaceholder);
-
-            var keyBox = new PasswordBox
-            {
-                Width = 160,
-                VerticalContentAlignment = VerticalAlignment.Center,
-            };
-            var keyPlaceholder = MenuElements.Text(L("windows_api_key_placeholder"), Typography.Footnote, this.palette.Tertiary);
-            keyPlaceholder.IsHitTestVisible = false;
-            keyPlaceholder.VerticalAlignment = VerticalAlignment.Center;
-            keyPlaceholder.Margin = new Thickness(8, 0, 4, 0);
-            keyBox.PasswordChanged += (_, _) =>
-                keyPlaceholder.Visibility = keyBox.Password.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            var keyHost = new Grid { Margin = new Thickness(0, 0, 6, 0) };
-            keyHost.Children.Add(keyBox);
-            keyHost.Children.Add(keyPlaceholder);
-
-            void SubmitApiKey()
-            {
-                if (string.IsNullOrWhiteSpace(keyBox.Password))
-                {
-                    MessageBox.Show(this, L("windows_account_key_required"), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Information);
-                    keyBox.Focus();
-                    return;
-                }
-                store.AddApiKeyAccount(entry.Provider, labelBox.Text, keyBox.Password);
-                labelBox.Clear();
-                keyBox.Clear();
-                this.RebuildSidebar();
-                this.ShowPane();
-            }
-            keyBox.KeyDown += (_, args) =>
-            {
-                if (args.Key == Key.Enter)
-                {
-                    SubmitApiKey();
-                    args.Handled = true;
-                }
-            };
-
-            var addBtn = new Button
-            {
-                Content = L("windows_api_key_add"),
-                Padding = new Thickness(10, 4, 10, 4),
-            };
-            addBtn.Click += (_, _) => SubmitApiKey();
-            row.Children.Add(labelHost);
-            row.Children.Add(keyHost);
-            row.Children.Add(addBtn);
-            section.Row(L("windows_api_key_add"), null, row);
-
+            this.AppendInlineAddRow(section, entry, closeOnDone: false);
             if (entry.Provider == "deepseek")
             {
-                var ptBox = new PasswordBox { Width = 200, VerticalContentAlignment = VerticalAlignment.Center };
-                var ptSave = new Button { Content = L("windows_api_key_save"), Padding = new Thickness(12, 3, 12, 3), Margin = new Thickness(8, 0, 0, 0) };
-                var ptRow = new StackPanel { Orientation = Orientation.Horizontal };
-                ptRow.Children.Add(ptBox);
-                ptRow.Children.Add(ptSave);
-                var ptSub = store.HasDeepSeekPlatformToken
-                    ? $"{L("windows_api_key_configured")} · {L("windows_deepseek_platform_token_subtitle")}"
-                    : L("windows_deepseek_platform_token_subtitle");
-                section.Row(L("windows_deepseek_platform_token_title"), ptSub, ptRow);
-                ptSave.Click += async (_, _) =>
+                var ptBox = new PasswordBox { Width = 200, Height = 28, VerticalContentAlignment = VerticalAlignment.Center };
+                var ptRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var ptSave = FormBuilder.BuildPillButton(this.palette, L("windows_api_key_save"), null, async () =>
                 {
-                    ptSave.IsEnabled = false;
                     var err = await store.SetDeepSeekPlatformTokenAsync(ptBox.Password);
-                    ptSave.IsEnabled = true;
                     ptBox.Clear();
                     if (err != null)
                     {
@@ -2557,47 +2498,15 @@ public sealed class SettingsWindow : Window
                     }
                     this.ShowPane();
                     _ = store.RefreshCostAsync(force: true);
-                };
+                });
+                ptSave.Margin = new Thickness(8, 0, 0, 0);
+                ptRow.Children.Add(ptBox);
+                ptRow.Children.Add(ptSave);
+                var ptSub = store.HasDeepSeekPlatformToken
+                    ? $"{L("windows_api_key_configured")} · {L("windows_deepseek_platform_token_subtitle")}"
+                    : L("windows_deepseek_platform_token_subtitle");
+                section.Row(L("windows_deepseek_platform_token_title"), ptSub, ptRow);
             }
-        }
-        else if (entry.ManualCookieSupported)
-        {
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var labelBox = new TextBox
-            {
-                Width = 100,
-                Margin = new Thickness(0, 0, 6, 0),
-                VerticalContentAlignment = VerticalAlignment.Center,
-                ToolTip = L("windows_account_label_placeholder"),
-            };
-            var cookieBox = new PasswordBox
-            {
-                Width = 140,
-                Margin = new Thickness(0, 0, 6, 0),
-                VerticalContentAlignment = VerticalAlignment.Center,
-            };
-            var addBtn = new Button
-            {
-                Content = L("windows_account_add"),
-                Padding = new Thickness(10, 4, 10, 4),
-            };
-            addBtn.Click += (_, _) =>
-            {
-                if (string.IsNullOrWhiteSpace(cookieBox.Password))
-                {
-                    return;
-                }
-                store.AddCookieAccount(entry.Provider, labelBox.Text, cookieBox.Password);
-                this.ShowPane();
-            };
-            row.Children.Add(labelBox);
-            row.Children.Add(cookieBox);
-            row.Children.Add(addBtn);
-            section.Row(L("windows_account_add"), "Cookie", row);
-        }
-        else if (AppController.LoginCommand(entry.Provider) is { } loginCommand)
-        {
-            section.Button(L("windows_account_add"), loginCommand, L("windows_account_add"), () => this.controller.RunLogin(entry));
         }
     }
 
@@ -2605,12 +2514,13 @@ public sealed class SettingsWindow : Window
     private void AccentColorSection(FormBuilder form, ProviderCatalogEntry entry)
     {
         var section = form.Section(L("provider_accent_color_title"), L("provider_accent_color_footer"));
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var current = CardModelBuilder.BrandColor(entry);
         var hex = new TextBox
         {
             Text = Hex(current),
             Width = 92,
+            Height = 28,
             FontFamily = new FontFamily("Cascadia Mono, Consolas"),
             FontSize = Typography.Body,
             VerticalContentAlignment = VerticalAlignment.Center,
@@ -2633,16 +2543,8 @@ public sealed class SettingsWindow : Window
         row.Children.Add(swatch);
         if (entry.AccentColorOverridden)
         {
-            var reset = new Button
-            {
-                Content = L("provider_accent_color_reset"),
-                Padding = new Thickness(10, 2, 10, 2),
-                Margin = new Thickness(12, 0, 0, 0),
-                FontFamily = Typography.Family,
-                FontSize = Typography.Footnote,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            reset.Click += async (_, _) => await this.ApplyAccent(entry, null);
+            var reset = FormBuilder.BuildPillButton(this.palette, L("provider_accent_color_reset"), "\uE7A7", async () => await this.ApplyAccent(entry, null), ghost: true);
+            reset.Margin = new Thickness(10, 0, 0, 0);
             row.Children.Add(reset);
         }
 
@@ -2694,45 +2596,84 @@ public sealed class SettingsWindow : Window
 
     private static string Hex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
 
-    /// `ProviderDetailHeaderRow`: brand glyph, name, "cli version • updated" subtitle, refresh and the enable switch.
-    private FrameworkElement ProviderHeaderRow(ProviderCatalogEntry entry, ProviderPayload? payload)
+    /// Compact brand Hero header replacing 5 redundant info rows (Source / Updated / Account / Plan).
+    private FrameworkElement ProviderHeroHeader(ProviderCatalogEntry entry, ProviderPayload? payload, CardModel model)
     {
+        var brandColor = CardModelBuilder.BrandColor(entry);
         var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var icon = new Image
+
+        var iconHost = new Border
         {
-            Source = ProviderIcons.Template(entry.IconResourceName, this.palette.Secondary),
-            Width = 28,
-            Height = 28,
-            Margin = new Thickness(0, 0, 12, 0),
+            Width = 42,
+            Height = 42,
+            CornerRadius = new CornerRadius(10),
+            Background = Palette.Brush(Color.FromArgb(0x20, brandColor.R, brandColor.G, brandColor.B)),
+            Margin = new Thickness(0, 0, 14, 0),
             VerticalAlignment = VerticalAlignment.Center,
+            Child = new Image
+            {
+                Source = ProviderIcons.Template(entry.IconResourceName, brandColor),
+                Width = 22,
+                Height = 22,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
         };
-        row.Children.Add(icon);
+        row.Children.Add(iconHost);
 
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        titles.Children.Add(MenuElements.Text(entry.DisplayName, 16, this.palette.Primary, FontWeights.SemiBold));
-        var detailLine = string.IsNullOrWhiteSpace(payload?.Version) ? entry.CliName : $"{entry.CliName} {payload!.Version}";
-        var subtitle = MenuElements.Text($"{detailLine} • {this.UsageSubtitle(entry, payload)}", Typography.Footnote, this.palette.Secondary);
-        subtitle.Margin = new Thickness(0, 2, 0, 0);
+        var titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleLine.Children.Add(MenuElements.Text(entry.DisplayName, 17, this.palette.Primary, FontWeights.SemiBold));
+        if (!string.IsNullOrWhiteSpace(model.PlanText))
+        {
+            titleLine.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Background = Palette.Brush(Color.FromArgb(0x22, brandColor.R, brandColor.G, brandColor.B)),
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = MenuElements.Text(model.PlanText!, Typography.Caption - 1, brandColor, FontWeights.Medium),
+            });
+        }
+        if (!string.IsNullOrWhiteSpace(payload?.Source))
+        {
+            titleLine.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Background = Palette.Brush(this.palette.Fill),
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = MenuElements.Text(payload!.Source, Typography.Caption - 1, this.palette.Secondary),
+            });
+        }
+        titles.Children.Add(titleLine);
+
+        var metaParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(model.Email))
+        {
+            metaParts.Add(model.Email);
+        }
+        if (!string.IsNullOrWhiteSpace(payload?.Version))
+        {
+            metaParts.Add($"v{payload!.Version}");
+        }
+        metaParts.Add(this.UsageSubtitle(entry, payload));
+        var subtitle = MenuElements.Text(string.Join(" · ", metaParts), Typography.Footnote, this.palette.Secondary);
+        subtitle.Margin = new Thickness(0, 3, 0, 0);
         titles.Children.Add(subtitle);
+
         Grid.SetColumn(titles, 1);
         row.Children.Add(titles);
 
-        var refresh = new Button
-        {
-            Content = new TextBlock { Text = MenuElements.Glyphs.Refresh, FontFamily = Typography.Symbols, FontSize = 13, Foreground = Palette.Brush(this.palette.Secondary) },
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(6),
-            Margin = new Thickness(8, 0, 6, 0),
-            Cursor = Cursors.Hand,
-            ToolTip = L("Refresh"),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        refresh.Click += (_, _) => this.controller.Refresh();
+        var refresh = this.GhostIconButton(MenuElements.Glyphs.Refresh, L("Refresh"), () => this.controller.Refresh());
+        refresh.Margin = new Thickness(8, 0, 8, 0);
+        refresh.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(refresh, 2);
         row.Children.Add(refresh);
 
@@ -2835,10 +2776,34 @@ public sealed class SettingsWindow : Window
         }
         if (model.InlineDashboard is { } dash && dash.Kpis.Count > 0)
         {
-            foreach (var kpi in dash.Kpis)
+            var tileBg = this.palette.IsDark
+                ? Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)
+                : Color.FromArgb(0x07, 0x00, 0x00, 0x00);
+            var cols = dash.Kpis.Count >= 3 ? 3 : 2;
+            var grid = new UniformGrid { Columns = cols };
+            for (var i = 0; i < dash.Kpis.Count; i++)
             {
-                usage.Info(kpi.Title, kpi.Value);
+                var kpi = dash.Kpis[i];
+                var col = i % cols;
+                var rowIdx = i / cols;
+                var cell = new StackPanel();
+                cell.Children.Add(MenuElements.Text(kpi.Title, Typography.Caption, this.palette.Secondary));
+                var val = MenuElements.Text(kpi.Value, Typography.Subheadline + 0.5, this.palette.Primary, FontWeights.SemiBold);
+                val.Margin = new Thickness(0, 3, 0, 0);
+                val.TextTrimming = TextTrimming.CharacterEllipsis;
+                val.ToolTip = kpi.Value;
+                cell.Children.Add(val);
+
+                grid.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Background = Palette.Brush(tileBg),
+                    Padding = new Thickness(12, 9, 12, 9),
+                    Margin = new Thickness(col == 0 ? 0 : 4, rowIdx == 0 ? 0 : 8, col == cols - 1 ? 0 : 4, 0),
+                    Child = cell,
+                });
             }
+            usage.Custom(grid);
             hasContent = true;
         }
         else if (model.TokenUsage is { } tokens)
@@ -2964,22 +2929,15 @@ public sealed class SettingsWindow : Window
         return row;
     }
 
-    /// `ProviderErrorView`: title, the message (selectable) and a copy button.
+    /// `ProviderErrorView`: title, the message (selectable) and a sleek copy button.
     private FrameworkElement ErrorView(ProviderCatalogEntry entry, string message)
     {
         var panel = new StackPanel();
         var header = new DockPanel { LastChildFill = true };
-        var copy = new Button
-        {
-            Content = L("Copy"),
-            Padding = new Thickness(10, 2, 10, 2),
-            FontFamily = Typography.Family,
-            FontSize = Typography.Footnote,
-        };
-        copy.Click += (_, _) => Clipboard.SetText(message);
+        var copy = FormBuilder.BuildPillButton(this.palette, L("Copy"), "\uE8C8", () => Clipboard.SetText(message), ghost: true);
         DockPanel.SetDock(copy, Dock.Right);
         header.Children.Add(copy);
-        var title = MenuElements.Text(L("last_fetch_failed_with_provider", entry.DisplayName), Typography.Body, this.palette.Primary, FontWeights.SemiBold);
+        var title = MenuElements.Text(L("last_fetch_failed_with_provider", entry.DisplayName), Typography.Body, this.palette.Error, FontWeights.SemiBold);
         title.VerticalAlignment = VerticalAlignment.Center;
         header.Children.Add(title);
         panel.Children.Add(header);
