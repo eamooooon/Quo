@@ -122,6 +122,7 @@ public sealed class SettingsWindow : Window
         new Pane("general", L("tab_general"), "\uE713"),
         new Pane("usageSpend", L("tab_usage_spend"), "\uE9D2"),
         new Pane("accounts", L("windows_tab_accounts"), "\uE77B"),
+        new Pane("resetWatch", L("windows_tab_reset_watch"), "\uE823"),
         new Pane("notifications", L("tab_notifications"), "\uEA8F"),
         new Pane("trayAndMenu", L("windows_tab_tray_and_menu"), "\uE7F4"),
         new Pane("advanced", L("tab_advanced"), "\uE9E9"),
@@ -165,7 +166,7 @@ public sealed class SettingsWindow : Window
             return;
         }
         if (this.selection.StartsWith("provider:", StringComparison.Ordinal)
-            || this.selection is "usageSpend" or "accounts")
+            || this.selection is "usageSpend" or "accounts" or "resetWatch")
         {
             this.ShowPane();
         }
@@ -693,6 +694,7 @@ public sealed class SettingsWindow : Window
             case "general": this.General(form); break;
             case "usageSpend": this.UsageSpend(form); break;
             case "accounts": this.AccountsOverview(form); break;
+            case "resetWatch": this.ResetWatch(form); break;
             case "notifications": this.Notifications(form); break;
             case "trayAndMenu":
             case "menuBar":
@@ -1073,6 +1075,204 @@ public sealed class SettingsWindow : Window
     {
         var list = thresholds.ToList();
         return list.Count == 0 ? L("windows_alert_none") : string.Join(", ", list.Select(t => $"{t}%"));
+    }
+
+    private void ResetWatch(FormBuilder form)
+    {
+        var store = this.controller.Store;
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 18) };
+        var checkBtn = FormBuilder.BuildPillButton(
+            this.palette,
+            store.IsRefreshingResetNews ? $"{L("Refreshing")}…" : L("windows_reset_watch_check_now"),
+            "\uE72C",
+            () => _ = store.RefreshResetNewsAsync(),
+            enabled: !store.IsRefreshingResetNews && this.S.ResetWatchEnabled);
+        DockPanel.SetDock(checkBtn, Dock.Right);
+        header.Children.Add(checkBtn);
+
+        var titleStack = new StackPanel();
+        titleStack.Children.Add(MenuElements.Text(L("windows_tab_reset_watch"), 24, this.palette.Primary, FontWeights.SemiBold));
+        var sub = MenuElements.Text(L("windows_reset_watch_subtitle"), Typography.Footnote, this.palette.Secondary, wrapping: TextWrapping.Wrap);
+        sub.Margin = new Thickness(0, 3, 0, 0);
+        titleStack.Children.Add(sub);
+        header.Children.Add(titleStack);
+        form.Add(header);
+
+        var controls = form.Section();
+        controls.Toggle(L("windows_reset_watch_enable"), L("windows_reset_watch_enable_sub"), this.S.ResetWatchEnabled, on =>
+        {
+            this.S.ResetWatchEnabled = on;
+            this.Save();
+            this.controller.ApplyResetWatchSchedule();
+            this.ShowPane();
+        });
+        controls.Toggle(L("windows_reset_watch_notify"), L("windows_reset_watch_notify_sub"), this.S.ResetWatchNotifyEnabled, on =>
+        {
+            this.S.ResetWatchNotifyEnabled = on;
+            this.Save();
+        }, enabled: this.S.ResetWatchEnabled);
+        controls.Picker(L("windows_reset_watch_interval"), null, new[]
+        {
+            (0, L("windows_reset_watch_interval_manual")),
+            (5, L("windows_reset_watch_interval_5m")),
+            (15, L("windows_reset_watch_interval_15m")),
+            (30, L("windows_reset_watch_interval_30m")),
+            (60, L("windows_reset_watch_interval_60m")),
+        }, this.S.ResetWatchIntervalMinutes, value =>
+        {
+            this.S.ResetWatchIntervalMinutes = value;
+            this.Save();
+            this.controller.ApplyResetWatchSchedule();
+            this.ShowPane();
+        }, enabled: this.S.ResetWatchEnabled);
+
+        if (!this.S.ResetWatchEnabled)
+        {
+            return;
+        }
+
+        var supportedEnabled = store.EnabledProviders()
+            .Where(e => CodexBar.Windows.Native.AiHotResetClient.IsSupported(e.Provider))
+            .ToList();
+
+        if (supportedEnabled.Count == 0)
+        {
+            form.Section().Text(L("windows_reset_watch_empty"), this.palette.Secondary);
+            return;
+        }
+
+        foreach (var entry in supportedEnabled)
+        {
+            var feed = store.ResetFeed(entry.Provider);
+            var brandColor = CardModelBuilder.BrandColor(entry);
+            var pageUrl = CodexBar.Windows.Native.AiHotResetClient.PageUrlFor(entry.Provider);
+
+            var groupHeader = new DockPanel();
+            if (!string.IsNullOrEmpty(pageUrl))
+            {
+                var openBtn = FormBuilder.BuildPillButton(
+                    this.palette,
+                    L("windows_reset_watch_open_site"),
+                    "\uE8A7",
+                    () => AppController.OpenUrl(pageUrl),
+                    ghost: true);
+                DockPanel.SetDock(openBtn, Dock.Right);
+                groupHeader.Children.Add(openBtn);
+            }
+            var hLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            hLeft.Children.Add(new Image
+            {
+                Source = ProviderIcons.Template(entry.IconResourceName, brandColor),
+                Width = 15,
+                Height = 15,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            hLeft.Children.Add(MenuElements.Text(entry.DisplayName, Typography.Body, this.palette.Primary, FontWeights.SemiBold));
+            if (feed?.CheckedAt is { } checkedAt)
+            {
+                var upd = MenuElements.Text(UsageFormatter.UpdatedString(checkedAt, DateTimeOffset.Now), Typography.Caption, this.palette.Tertiary);
+                upd.Margin = new Thickness(8, 1, 0, 0);
+                upd.VerticalAlignment = VerticalAlignment.Center;
+                hLeft.Children.Add(upd);
+            }
+            groupHeader.Children.Add(hLeft);
+
+            var section = form.SectionWithHeader(groupHeader);
+            if (feed == null)
+            {
+                section.Text(store.IsRefreshingResetNews ? $"{L("Refreshing")}…" : L("windows_reset_watch_no_events"), this.palette.Tertiary);
+                continue;
+            }
+            if (!string.IsNullOrEmpty(feed.Error) && feed.Events.Count == 0)
+            {
+                section.Text(UsageStore.FriendlyError(feed.Error), this.palette.Error);
+                continue;
+            }
+            if (feed.Events.Count == 0)
+            {
+                section.Text(L("windows_reset_watch_no_events"), this.palette.Tertiary);
+                continue;
+            }
+
+            foreach (var ev in feed.Events.Take(5))
+            {
+                section.Custom(this.BuildResetEventRow(ev));
+            }
+        }
+    }
+
+    private FrameworkElement BuildResetEventRow(CodexBar.Windows.Native.AiHotResetClient.ResetEvent ev)
+    {
+        var (phaseText, phaseColor) = ev.Phase switch
+        {
+            "in_progress" => (L("windows_reset_watch_phase_progress"), Color.FromRgb(0xF5, 0x9E, 0x0B)),
+            "confirmed" => (L("windows_reset_watch_phase_confirmed"), Color.FromRgb(0x22, 0xC5, 0x5E)),
+            _ => (L("windows_reset_watch_phase_announced"), Color.FromRgb(0x3B, 0x82, 0xF6)),
+        };
+
+        var stack = new StackPanel();
+        var top = new DockPanel();
+        var timeRef = ev.UpdatedAt ?? ev.CreatedAt;
+        if (timeRef.HasValue)
+        {
+            var ts = MenuElements.Text(timeRef.Value.ToLocalTime().ToString("M.d HH:mm"), Typography.Caption, this.palette.Tertiary);
+            ts.VerticalAlignment = VerticalAlignment.Center;
+            ts.Margin = new Thickness(10, 0, 0, 0);
+            DockPanel.SetDock(ts, Dock.Right);
+            top.Children.Add(ts);
+        }
+
+        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var badge = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = Palette.Brush(Color.FromArgb(ev.Expired ? (byte)0x14 : (byte)0x24, phaseColor.R, phaseColor.G, phaseColor.B)),
+            Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = MenuElements.Text(phaseText, Typography.Caption - 1, ev.Expired ? this.palette.Secondary : phaseColor, FontWeights.Medium),
+        };
+        left.Children.Add(badge);
+        var title = MenuElements.Text(ev.Title, Typography.Body, ev.Expired ? this.palette.Secondary : this.palette.Primary, FontWeights.SemiBold);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        left.Children.Add(title);
+        top.Children.Add(left);
+        stack.Children.Add(top);
+
+        if (!string.IsNullOrWhiteSpace(ev.EstimateLabel))
+        {
+            var est = MenuElements.Text(ev.EstimateLabel!, Typography.Footnote, this.palette.AccentText);
+            est.Margin = new Thickness(0, 4, 0, 0);
+            stack.Children.Add(est);
+        }
+
+        if (!string.IsNullOrWhiteSpace(ev.PostText))
+        {
+            var prefix = !string.IsNullOrWhiteSpace(ev.PostAuthor) ? $"@{ev.PostAuthor}: " : "";
+            var body = MenuElements.Text(prefix + ev.PostText!.Trim(), Typography.Footnote, this.palette.Secondary, wrapping: TextWrapping.Wrap, maxLines: 2);
+            body.Margin = new Thickness(0, 3, 0, 0);
+            stack.Children.Add(body);
+        }
+
+        var clickHost = new Border
+        {
+            Background = Brushes.Transparent,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(4, 2, 4, 2),
+            Margin = new Thickness(-4, -2, -4, -2),
+            Cursor = Cursors.Hand,
+            Child = stack,
+            ToolTip = !string.IsNullOrWhiteSpace(ev.EstimateReason) ? ev.EstimateReason : ev.BestUrl,
+        };
+        clickHost.MouseEnter += (_, _) => clickHost.Background = Palette.Brush(this.palette.NavHoverBackground);
+        clickHost.MouseLeave += (_, _) => clickHost.Background = Brushes.Transparent;
+        clickHost.MouseLeftButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            AppController.OpenUrl(ev.BestUrl);
+        };
+        return clickHost;
     }
 
     private void Notifications(FormBuilder form)

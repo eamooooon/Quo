@@ -103,6 +103,15 @@ public static class CardView
             {
                 usage.Children.Add(MenuElements.Text(note, Typography.Footnote, palette.Secondary, wrapping: TextWrapping.Wrap, maxLines: 2));
             }
+            if (!compact && model.ResetBanner is { } banner)
+            {
+                var bannerEl = ResetBannerRow(banner, palette);
+                if (usage.Children.Count > 0)
+                {
+                    bannerEl.Margin = new Thickness(0, 10, 0, 0);
+                }
+                usage.Children.Add(bannerEl);
+            }
             if (!compact && model.InlineDashboard != null)
             {
                 var dashboard = InlineDashboardView.Build(model.InlineDashboard, model.ProgressColor, palette, openUsageDetails, changeUsageScope, onActivityGridCreated);
@@ -235,6 +244,80 @@ public static class CardView
             row.Children.Add(detailBlock);
         }
         return row;
+    }
+
+    private static FrameworkElement ResetBannerRow(ResetBannerModel banner, Palette palette)
+    {
+        var accent = banner.Phase switch
+        {
+            "in_progress" => Color.FromRgb(0xF5, 0x9E, 0x0B),
+            "confirmed" => Color.FromRgb(0x22, 0xC5, 0x5E),
+            _ => Color.FromRgb(0x3B, 0x82, 0xF6),
+        };
+        var bg = Color.FromArgb(palette.IsDark ? (byte)0x20 : (byte)0x12, accent.R, accent.G, accent.B);
+        var hoverBg = Color.FromArgb(palette.IsDark ? (byte)0x30 : (byte)0x1E, accent.R, accent.G, accent.B);
+        var border = Color.FromArgb(palette.IsDark ? (byte)0x40 : (byte)0x2A, accent.R, accent.G, accent.B);
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var dot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = Palette.Brush(accent),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 5, 8, 0),
+        };
+        grid.Children.Add(dot);
+
+        var textStack = new StackPanel();
+        var titleLine = MenuElements.Text($"{banner.PhaseLabel} · {banner.Title}", Typography.Caption, palette.Primary, FontWeights.Medium);
+        titleLine.TextTrimming = TextTrimming.CharacterEllipsis;
+        textStack.Children.Add(titleLine);
+        if (!string.IsNullOrWhiteSpace(banner.Detail))
+        {
+            var sub = MenuElements.Text(banner.Detail!, Typography.Caption - 1, palette.Secondary);
+            sub.TextTrimming = TextTrimming.CharacterEllipsis;
+            sub.Margin = new Thickness(0, 1, 0, 0);
+            textStack.Children.Add(sub);
+        }
+        Grid.SetColumn(textStack, 1);
+        grid.Children.Add(textStack);
+
+        var arrow = new TextBlock
+        {
+            Text = "\uE8A7",
+            FontFamily = Typography.Symbols,
+            FontSize = 10,
+            Foreground = Palette.Brush(palette.Tertiary),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        Grid.SetColumn(arrow, 2);
+        grid.Children.Add(arrow);
+
+        var box = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(10, 7, 10, 7),
+            Background = Palette.Brush(bg),
+            BorderBrush = Palette.Brush(border),
+            BorderThickness = new Thickness(1),
+            Child = grid,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = banner.ToolTip,
+        };
+        box.MouseEnter += (_, _) => box.Background = Palette.Brush(hoverBg);
+        box.MouseLeave += (_, _) => box.Background = Palette.Brush(bg);
+        box.MouseLeftButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            AppController.OpenUrl(banner.Url);
+        };
+        return box;
     }
 
     /// `LimitResetCreditsContent`: title, then "N available" and the clock-prefixed expiries on one line.

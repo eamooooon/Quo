@@ -25,7 +25,8 @@ public static class CardModelBuilder
         DateTimeOffset Now,
         IReadOnlyList<LocalUsageDay>? LocalDaily = null,
         string? SelectedDeepSeekKeyId = null,
-        IReadOnlyList<CodexBar.Windows.Native.AccountStore.ProviderAccount>? ProviderAccounts = null);
+        IReadOnlyList<CodexBar.Windows.Native.AccountStore.ProviderAccount>? ProviderAccounts = null,
+        CodexBar.Windows.Native.AiHotResetClient.ResetEvent? ResetBanner = null);
 
     private const string AntigravityQuotaSummaryPrefix = "antigravity-quota-summary-";
 
@@ -242,9 +243,34 @@ public static class CardModelBuilder
                 : diagnostic);
         }
 
+        ResetBannerModel? resetBanner = null;
+        if (input.ResetBanner is { } ev)
+        {
+            var phaseLabel = ev.Phase switch
+            {
+                "in_progress" => L("windows_reset_watch_phase_progress"),
+                "confirmed" => L("windows_reset_watch_phase_confirmed"),
+                _ => L("windows_reset_watch_phase_announced"),
+            };
+            var detail = !string.IsNullOrWhiteSpace(ev.EstimateLabel) ? ev.EstimateLabel : ev.PostText;
+            var tipParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(ev.PostText)) tipParts.Add(ev.PostText!);
+            if (!string.IsNullOrWhiteSpace(ev.EstimateReason)) tipParts.Add(ev.EstimateReason!);
+            resetBanner = new ResetBannerModel
+            {
+                Phase = ev.Phase,
+                PhaseLabel = phaseLabel,
+                Title = ev.Title,
+                Detail = detail,
+                ToolTip = tipParts.Count > 0 ? string.Join("\n", tipParts) : ev.Title,
+                Url = ev.BestUrl,
+            };
+        }
+
         return new CardModel
         {
             LimitResetCredits = resetCredits,
+            ResetBanner = resetBanner,
             InlineDashboard = inlineDashboard,
             UsageNotes = notes,
             Provider = input.Entry.Provider,

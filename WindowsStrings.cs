@@ -230,6 +230,35 @@ internal static class WindowsStrings
         ["windows_account_codex_not_found"] = ("No logged-in Codex CLI account found in ~/.codex/auth.json.", "未在 ~/.codex/auth.json 中检测到已登录的 Codex 账号。", "未在 ~/.codex/auth.json 中偵測到已登入的 Codex 帳號。"),
         ["windows_account_key_required"] = ("Please enter an API Key first.", "请先输入 API Key。", "請先輸入 API 金鑰。"),
         ["windows_account_cookie_required"] = ("Please enter a Cookie header first.", "请先输入 Cookie。", "請先輸入 Cookie。"),
+        ["windows_tab_reset_watch"] = ("Reset Watch", "重置情报", "重置情報"),
+        ["windows_reset_watch_subtitle"] = (
+            "Periodically checks AIHOT (aihot.news) for official quota reset announcements. Only enabled providers are queried.",
+            "定时从 AIHOT (aihot.news) 拉取官方额度重置动态；仅查询已开启的提供商。",
+            "定時從 AIHOT (aihot.news) 取得官方額度重置動態；僅查詢已開啟的提供商。"),
+        ["windows_reset_watch_enable"] = ("Enable reset monitor", "开启重置监控", "開啟重置監控"),
+        ["windows_reset_watch_enable_sub"] = (
+            "Poll official reset events for enabled Codex / Antigravity / Claude / MiniMax providers.",
+            "定时检查已开启的 Codex / Antigravity / Claude / MiniMax 重置动态。",
+            "定時檢查已開啟的 Codex / Antigravity / Claude / MiniMax 重置動態。"),
+        ["windows_reset_watch_notify"] = ("Notify on new reset events", "新动态弹窗提醒", "新動態彈窗提醒"),
+        ["windows_reset_watch_notify_sub"] = (
+            "Show a Windows notification when a new reset announcement or rollout is detected.",
+            "检测到新的额度重置预告或启动时发送 Windows 通知。",
+            "偵測到新的額度重置預告或啟動時發送 Windows 通知。"),
+        ["windows_reset_watch_interval"] = ("Check interval", "检查频率", "檢查頻率"),
+        ["windows_reset_watch_interval_manual"] = ("Manual only", "仅手动", "僅手動"),
+        ["windows_reset_watch_interval_5m"] = ("Every 5 min", "每 5 分钟", "每 5 分鐘"),
+        ["windows_reset_watch_interval_15m"] = ("Every 15 min", "每 15 分钟", "每 15 分鐘"),
+        ["windows_reset_watch_interval_30m"] = ("Every 30 min", "每 30 分钟", "每 30 分鐘"),
+        ["windows_reset_watch_interval_60m"] = ("Every 1 hour", "每 1 小时", "每 1 小時"),
+        ["windows_reset_watch_check_now"] = ("Check now", "立即检查", "立即檢查"),
+        ["windows_reset_watch_empty"] = ("No enabled providers support AIHOT reset tracking (Codex, Antigravity, Claude, MiniMax).", "当前没有已开启且支持重置监控的提供商（支持 Codex、Antigravity、Claude、MiniMax）。", "目前沒有已開啟且支援重置監控的提供商。"),
+        ["windows_reset_watch_no_events"] = ("No recent reset events yet.", "暂无近期重置动态。", "暫無近期重置動態。"),
+        ["windows_reset_watch_phase_announced"] = ("Announced", "预告", "預告"),
+        ["windows_reset_watch_phase_progress"] = ("In Progress", "进行中", "進行中"),
+        ["windows_reset_watch_phase_confirmed"] = ("Confirmed", "已落地", "已落地"),
+        ["windows_reset_watch_open_site"] = ("Open on AIHOT", "在 AIHOT 查看", "在 AIHOT 查看"),
+        ["windows_reset_watch_toast_title"] = ("%@ reset update", "%@ 额度重置情报", "%@ 額度重置情報"),
     };
 
     public static bool TryGet(string languageCode, string key, out string value)

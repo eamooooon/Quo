@@ -103,6 +103,12 @@ public sealed class AppController : IDisposable
         await this.Store.LoadCatalogAsync();
         this.UpdateTrayIcons();
         this.Store.StartTimer();
+        this.Store.ResetNewsDiscovered += this.OnResetNewsDiscovered;
+        this.Store.StartResetWatchTimer();
+        if (this.Settings.ResetWatchEnabled)
+        {
+            _ = this.Store.RefreshResetNewsAsync();
+        }
         // Pre-warm MenuWindow off-screen (HWND + D3D + DWM Acrylic + icons) so the first tray click opens instantly.
         _ = this.dispatcher.BeginInvoke(() =>
         {
@@ -110,6 +116,27 @@ public sealed class AppController : IDisposable
             this.menu.Warmup();
         }, DispatcherPriority.Background);
         await this.Store.RefreshAsync();
+    }
+
+    private void OnResetNewsDiscovered(IReadOnlyList<CodexBar.Windows.Native.AiHotResetClient.ResetEvent> events)
+    {
+        if (!this.Settings.ResetWatchEnabled || !this.Settings.ResetWatchNotifyEnabled)
+        {
+            return;
+        }
+        foreach (var ev in events.Take(3))
+        {
+            var entry = this.Store.Entry(ev.Provider);
+            var providerName = entry?.DisplayName ?? ev.Provider;
+            var title = Localization.L("windows_reset_watch_toast_title", providerName);
+            var body = !string.IsNullOrWhiteSpace(ev.EstimateLabel)
+                ? $"{ev.Title} · {ev.EstimateLabel}"
+                : (!string.IsNullOrWhiteSpace(ev.PostText) ? $"{ev.Title} · {ev.PostText}" : ev.Title);
+            var icon = this.icons.TryGetValue(ev.Provider, out var specific)
+                ? specific
+                : this.icons.Values.FirstOrDefault();
+            ToastNotifications.Show(title, body, () => icon?.ShowBalloon(title, body, warning: false));
+        }
     }
 
     private void OnStoreChanged()
@@ -344,6 +371,15 @@ public sealed class AppController : IDisposable
     }
 
     public void ApplyRefreshInterval() => this.Store.StartTimer();
+
+    public void ApplyResetWatchSchedule()
+    {
+        this.Store.StartResetWatchTimer();
+        if (this.Settings.ResetWatchEnabled)
+        {
+            _ = this.Store.RefreshResetNewsAsync();
+        }
+    }
 
     public bool ShouldMergeIcons => this.Settings.MergeIcons && this.Store.EnabledProviders().Count > 1;
 
@@ -641,7 +677,8 @@ public sealed class AppController : IDisposable
         DateTimeOffset.Now,
         this.Store.LocalUsageFor(entry.Provider)?.Daily,
         this.Store.SelectedDeepSeekKeyId,
-        this.Store.Accounts(entry.Provider)));
+        this.Store.Accounts(entry.Provider),
+        this.Store.ActiveResetBanner(entry.Provider)));
 
     // MARK: - Actions
 

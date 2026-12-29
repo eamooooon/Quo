@@ -31,10 +31,13 @@ public sealed class UsageStore
     private readonly CodexLocalScanner codexScanner = new();
     private readonly AntigravityLocalScanner antigravityScanner = new();
     private readonly DeepSeekLocalScanner deepSeekScanner = new();
+    private readonly AiHotResetClient resetNews = new();
     private readonly Dictionary<string, ProviderPayload> accountPayloads = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim usageGate = new(1, 1);
     private readonly SemaphoreSlim costGate = new(1, 1);
+    private readonly SemaphoreSlim resetNewsGate = new(1, 1);
     private DispatcherTimer? timer;
+    private DispatcherTimer? resetWatchTimer;
     private bool powerHookRegistered;
 
     public UsageStore(AppSettings settings, Dispatcher dispatcher)
@@ -72,6 +75,79 @@ public sealed class UsageStore
     }
 
     public event Action? Changed;
+
+    public event Action<IReadOnlyList<AiHotResetClient.ResetEvent>>? ResetNewsDiscovered;
+
+    public bool IsRefreshingResetNews { get; private set; }
+
+    public AiHotResetClient.ProviderFeed? ResetFeed(string provider) => this.resetNews.GetFeed(provider);
+
+    public AiHotResetClient.ResetEvent? ActiveResetBanner(string provider) =>
+        this.settings.ResetWatchEnabled ? this.resetNews.GetActiveBannerEvent(provider) : null;
+
+    public void StartResetWatchTimer()
+    {
+        this.resetWatchTimer?.Stop();
+        this.resetWatchTimer = null;
+        if (!this.settings.ResetWatchEnabled || this.settings.ResetWatchIntervalMinutes <= 0)
+        {
+            return;
+        }
+        var mins = Math.Clamp(this.settings.ResetWatchIntervalMinutes, 5, 120);
+        this.resetWatchTimer = new DispatcherTimer(DispatcherPriority.Background, this.dispatcher)
+        {
+            Interval = TimeSpan.FromMinutes(mins),
+        };
+        this.resetWatchTimer.Tick += async (_, _) =>
+        {
+            try
+            {
+                await this.RefreshResetNewsAsync();
+            }
+            catch (Exception ex)
+            {
+                App.Log(ex);
+            }
+        };
+        this.resetWatchTimer.Start();
+    }
+
+    public async Task RefreshResetNewsAsync()
+    {
+        if (!await this.resetNewsGate.WaitAsync(0))
+        {
+            return;
+        }
+        try
+        {
+            this.IsRefreshingResetNews = true;
+            this.NotifyChanged();
+            var enabled = this.EnabledProviders().Select(e => e.Provider).ToList();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            var newlyFound = await this.resetNews.RefreshAsync(enabled, cts.Token);
+            if (newlyFound.Count > 0)
+            {
+                if (this.dispatcher.CheckAccess())
+                {
+                    this.ResetNewsDiscovered?.Invoke(newlyFound);
+                }
+                else
+                {
+                    _ = this.dispatcher.BeginInvoke(() => this.ResetNewsDiscovered?.Invoke(newlyFound));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+        }
+        finally
+        {
+            this.IsRefreshingResetNews = false;
+            this.resetNewsGate.Release();
+            this.NotifyChanged();
+        }
+    }
 
     public IReadOnlyList<ProviderCatalogEntry> Catalog { get; private set; } = Array.Empty<ProviderCatalogEntry>();
 

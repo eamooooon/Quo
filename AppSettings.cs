@@ -85,6 +85,11 @@ public sealed class AppSettings
         this.TrayIconMode ?? (this.MenuBarShowsHighestUsage ? Windows.TrayIconMode.HighestUsage : Windows.TrayIconMode.SelectedProvider);
     public bool TokenCostUsageEnabled { get; set; } = true;
     public bool QuotaWarningNotificationsEnabled { get; set; }
+    /// AIHOT reset-tracking monitor (polls only enabled supported providers: codex/antigravity/claude/minimax).
+    public bool ResetWatchEnabled { get; set; } = true;
+    public bool ResetWatchNotifyEnabled { get; set; } = true;
+    /// Polling interval in minutes (0 = manual only).
+    public int ResetWatchIntervalMinutes { get; set; } = 15;
     /// 5-hour / session remaining-percent thresholds (empty = off).
     public List<int> QuotaWarningThresholds { get; set; } = new() { 50, 20 };
     /// Weekly remaining-percent thresholds (null = mirror QuotaWarningThresholds for backward compatibility, empty = off).

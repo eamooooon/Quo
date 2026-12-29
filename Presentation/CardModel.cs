@@ -110,9 +110,20 @@ public sealed class LimitResetCreditsModel
     public string HelpText { get; init; } = "";
 }
 
+public sealed class ResetBannerModel
+{
+    public string Phase { get; init; } = "announced";
+    public string PhaseLabel { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string? Detail { get; init; }
+    public string? ToolTip { get; init; }
+    public string Url { get; init; } = "";
+}
+
 public sealed class CardModel
 {
     public LimitResetCreditsModel? LimitResetCredits { get; init; }
+    public ResetBannerModel? ResetBanner { get; init; }
     public InlineDashboardModel? InlineDashboard { get; init; }
     public string Provider { get; init; } = "";
     public string ProviderName { get; init; } = "";
