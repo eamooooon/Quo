@@ -279,6 +279,10 @@ public sealed class FormBuilder
             chevron.Text = "\uE70D";
         };
 
+        // Track whether the current MouseDown began while the popup was closed:
+        // - Closed -> click trigger: MouseDown hits trigger (sets flag) -> MouseUp opens popup cleanly (no stray MouseUp to close it).
+        // - Open   -> click trigger: Popup (StaysOpen=false) captures MouseDown and closes itself, so trigger never gets MouseDown (flag stays false) -> MouseUp is ignored instead of re-opening.
+        var pressedWhileClosed = false;
         trigger.MouseEnter += (_, _) =>
         {
             if (!trigger.IsEnabled) return;
@@ -286,25 +290,36 @@ public sealed class FormBuilder
         };
         trigger.MouseLeave += (_, _) =>
         {
+            pressedWhileClosed = false;
             if (!popup.IsOpen)
             {
                 trigger.Background = Palette.Brush(bgNormal);
             }
         };
-        // Using PreviewMouseLeftButtonDown guarantees clean toggle: when open, StaysOpen=false consumes the
-        // MouseDown to close the popup so this handler does not fire and re-open it.
         trigger.PreviewMouseLeftButtonDown += (_, args) =>
         {
             if (!trigger.IsEnabled) return;
-            args.Handled = true;
             if (!popup.IsOpen)
             {
-                popupCard.MinWidth = Math.Max(trigger.ActualWidth, minWidth);
-                popup.IsOpen = true;
+                pressedWhileClosed = true;
+                args.Handled = true;
             }
             else
             {
+                pressedWhileClosed = false;
                 popup.IsOpen = false;
+                args.Handled = true;
+            }
+        };
+        trigger.PreviewMouseLeftButtonUp += (_, args) =>
+        {
+            if (!trigger.IsEnabled) return;
+            if (pressedWhileClosed)
+            {
+                pressedWhileClosed = false;
+                args.Handled = true;
+                popupCard.MinWidth = Math.Max(trigger.ActualWidth, minWidth);
+                popup.IsOpen = true;
             }
         };
 
