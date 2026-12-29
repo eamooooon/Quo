@@ -33,7 +33,11 @@ public static class InlineDashboardView
         var grid = new UniformGrid { Columns = 2 };
         foreach (var kpi in model.Kpis)
         {
-            var block = new StackPanel { Margin = new Thickness(0, 0, 8, 6) };
+            var block = new StackPanel { Margin = new Thickness(0, 0, 8, 6), Background = Brushes.Transparent };
+            if (!string.IsNullOrEmpty(kpi.ToolTip))
+            {
+                block.ToolTip = kpi.ToolTip;
+            }
             block.Children.Add(MenuElements.Text(kpi.Title, Typography.Caption - 1, palette.Secondary));
             block.Children.Add(MenuElements.Text(kpi.Value, kpi.Emphasis ? Typography.Headline : Typography.Subheadline, palette.Primary, FontWeights.SemiBold));
             grid.Children.Add(block);

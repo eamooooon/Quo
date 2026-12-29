@@ -87,7 +87,7 @@ public sealed class TokenUsageSectionModel
 /// Mirrors `InlineUsageDashboardModel` (Sources/CodexBar/InlineUsageDashboardContent.swift).
 public sealed class InlineDashboardModel
 {
-    public sealed record Kpi(string Title, string Value, bool Emphasis);
+    public sealed record Kpi(string Title, string Value, bool Emphasis, string? ToolTip = null);
 
     public sealed record ActivityDay(System.DateTime Date, long Tokens, double? Cost, bool Estimated = false);
 

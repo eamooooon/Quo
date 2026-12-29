@@ -2795,7 +2795,7 @@ public sealed class SettingsWindow : Window
                 var val = MenuElements.Text(kpi.Value, Typography.Subheadline + 0.5, this.palette.Primary, FontWeights.SemiBold);
                 val.Margin = new Thickness(0, 3, 0, 0);
                 val.TextTrimming = TextTrimming.CharacterEllipsis;
-                val.ToolTip = kpi.Value;
+                val.ToolTip = !string.IsNullOrEmpty(kpi.ToolTip) ? $"{kpi.Value}\n{kpi.ToolTip}" : kpi.Value;
                 cell.Children.Add(val);
 
                 grid.Children.Add(new Border
@@ -2804,6 +2804,7 @@ public sealed class SettingsWindow : Window
                     Background = Palette.Brush(tileBg),
                     Padding = new Thickness(12, 9, 12, 9),
                     Margin = new Thickness(col == 0 ? 0 : 4, rowIdx == 0 ? 0 : 8, col == cols - 1 ? 0 : 4, 0),
+                    ToolTip = kpi.ToolTip,
                     Child = cell,
                 });
             }

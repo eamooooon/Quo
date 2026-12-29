@@ -972,6 +972,21 @@ public static class CardModelBuilder
         }
 
         string RangeTag(DateTime start, DateTime end) => $"{start.Month}.{start.Day}–{end.Month}.{end.Day}";
+        static string ExactRangeTip(DateTimeOffset start, DateTimeOffset end)
+        {
+            var s = start.ToLocalTime();
+            var e = end.ToLocalTime();
+            var sText = s.ToString("yyyy.M.d HH:mm", CultureInfo.InvariantCulture);
+            var eText = s.Year == e.Year
+                ? e.ToString("M.d HH:mm", CultureInfo.InvariantCulture)
+                : e.ToString("yyyy.M.d HH:mm", CultureInfo.InvariantCulture);
+            return $"{sText} – {eText}";
+        }
+
+        var exactEnd = resetAt.Value;
+        var exactCurStart = midCycleReset ?? exactEnd.AddDays(-7);
+        var exactPrevStart = prevObserved ?? exactCurStart.AddDays(-7);
+
         var prevUsedPct = prevObserved.HasValue
             ? CodexBar.Windows.Native.ResetHistoryStore.GetCycleMaxUsedPercent(input.Entry.Provider, accountKey, prevObserved.Value)
             : CodexBar.Windows.Native.ResetHistoryStore.GetCycleMaxUsedPercent(
@@ -980,11 +995,13 @@ public static class CardModelBuilder
         kpis.Add(new(
             $"{L("windows_cycle_current")} {RangeTag(currentStart, cycleEndHour)}",
             FormatCycleValue(curTokens, curCost, curHasCost, currentUsedPct),
-            false));
+            false,
+            ExactRangeTip(exactCurStart, exactEnd)));
         kpis.Add(new(
             $"{L("windows_cycle_previous")} {RangeTag(prevStart, currentStart)}",
             FormatCycleValue(prevTokens, prevCost, prevHasCost, prevUsedPct),
-            false));
+            false,
+            ExactRangeTip(exactPrevStart, exactCurStart)));
     }
 
     private static (DateTimeOffset? ResetsAt, double? UsedPercent) ResolveWeeklyWindow(string provider, UsageSnapshot? usage)
