@@ -28,6 +28,9 @@ public partial class App : Application
 #pragma warning disable WPF0001
         this.ThemeMode = ThemeMode.System;
 #pragma warning restore WPF0001
+        this.SyncToolTipTheme();
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) =>
+            this.Dispatcher.BeginInvoke(this.SyncToolTipTheme);
         this.DispatcherUnhandledException += (_, args) =>
         {
             Log(args.Exception);
@@ -55,6 +58,17 @@ public partial class App : Application
                 this.Dispatcher.BeginInvoke(this.controller.OpenMenuFromCommandLine);
             }
         }
+    }
+
+    private void SyncToolTipTheme()
+    {
+        var dark = Platform.Palette.Current.IsDark;
+        this.Resources["QuoToolTipBg"] = new System.Windows.Media.SolidColorBrush(
+            dark ? System.Windows.Media.Color.FromArgb(0xF2, 0x20, 0x22, 0x26) : System.Windows.Media.Color.FromArgb(0xF8, 0xFF, 0xFF, 0xFF));
+        this.Resources["QuoToolTipFg"] = new System.Windows.Media.SolidColorBrush(
+            dark ? System.Windows.Media.Color.FromRgb(0xF5, 0xF5, 0xF7) : System.Windows.Media.Color.FromRgb(0x1F, 0x23, 0x28));
+        this.Resources["QuoToolTipBorder"] = new System.Windows.Media.SolidColorBrush(
+            dark ? System.Windows.Media.Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF) : System.Windows.Media.Color.FromArgb(0x20, 0x00, 0x00, 0x00));
     }
 
     protected override void OnExit(ExitEventArgs e)

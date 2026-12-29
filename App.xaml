@@ -3,11 +3,14 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
+        <SolidColorBrush x:Key="QuoToolTipBg" Color="#F7FFFFFF" />
+        <SolidColorBrush x:Key="QuoToolTipFg" Color="#1F2328" />
+        <SolidColorBrush x:Key="QuoToolTipBorder" Color="#1E000000" />
         <Style TargetType="{x:Type ToolTip}">
             <Setter Property="HasDropShadow" Value="False" />
-            <Setter Property="Background" Value="#F2202226" />
-            <Setter Property="Foreground" Value="#F5F5F7" />
-            <Setter Property="BorderBrush" Value="#26FFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource QuoToolTipBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource QuoToolTipFg}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource QuoToolTipBorder}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI" />
             <Setter Property="FontSize" Value="11" />
