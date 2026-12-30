@@ -668,6 +668,12 @@ public sealed class UsageStore
         }
         this.NotifyChanged();
         _ = this.RefreshSingleProviderAsync("codex");
+        if (this.histories.TryGetValue("codex", out var codexHist))
+        {
+            codexHist.LoadedAt = null;
+            codexHist.Scoped = null;
+        }
+        _ = this.LoadLocalUsageAsync("codex", force: true);
         if (restartDesktopApp)
         {
             _ = CodexApiClient.RestartCodexDesktopIfRunningAsync();
@@ -809,7 +815,8 @@ public sealed class UsageStore
             // Phase 1 & 2 native C# paths: scan Codex & Antigravity locally in-process (zero CLI overhead).
             if (providers.Any(entry => entry.Provider == "codex"))
             {
-                var nativeCodex = await Task.Run(() => this.codexScanner.Scan());
+                var planMap = this.BuildCodexPlanToAccountMap();
+                var nativeCodex = await Task.Run(() => this.codexScanner.Scan(planToAccountMap: planMap));
                 this.Costs["codex"] = nativeCodex.Cost;
                 var state = this.HistoryFor("codex");
                 state.History = nativeCodex.History;
@@ -1059,13 +1066,49 @@ public sealed class UsageStore
         return state.Task ??= this.FetchLocalUsageAsync(provider, state, force);
     }
 
+    /// Builds a unique `NormalizedPlan -> AccountId` map across stored Codex accounts so events inside
+    /// a cross-account session can be accurately attributed via `rate_limits.plan_type` even retroactively.
+    private Dictionary<string, string> BuildCodexPlanToAccountMap()
+    {
+        var byPlan = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var acc in this.accounts.GetAccounts("codex"))
+        {
+            if (string.IsNullOrWhiteSpace(acc.AccountId))
+            {
+                continue;
+            }
+            var payload = this.PayloadForAccount("codex", acc.Id);
+            var rawPlan = payload?.Usage?.LoginMethod ?? payload?.Usage?.Identity?.LoginMethod;
+            var norm = CodexApiClient.FormatPlanType(rawPlan);
+            if (string.IsNullOrEmpty(norm))
+            {
+                continue;
+            }
+            if (!byPlan.TryGetValue(norm, out var set))
+            {
+                byPlan[norm] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+            set.Add(acc.AccountId!);
+        }
+        var unique = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (plan, ids) in byPlan)
+        {
+            if (ids.Count == 1)
+            {
+                unique[plan] = ids.First();
+            }
+        }
+        return unique;
+    }
+
     private async Task<LocalUsageSnapshot?> FetchLocalUsageAsync(string provider, HistoryState state, bool force)
     {
         try
         {
             if (provider == "codex")
             {
-                var nativeCodex = await Task.Run(() => this.codexScanner.Scan());
+                var planMap = this.BuildCodexPlanToAccountMap();
+                var nativeCodex = await Task.Run(() => this.codexScanner.Scan(planToAccountMap: planMap));
                 this.Costs["codex"] = nativeCodex.Cost;
                 state.History = nativeCodex.History;
                 state.LoadedAt = DateTimeOffset.Now;

@@ -107,6 +107,86 @@ public sealed class AccountStore
 
     private AccountFile data = new();
 
+    public sealed class CodexSwitchPoint
+    {
+        public long AtMs { get; set; }
+        public string AccountId { get; set; } = "";
+    }
+
+    private static readonly object TimelineLock = new();
+    private static string TimelineFilePath => Path.Combine(AppSettings.Directory, "cache", "codex-account-timeline.json");
+
+    public static IReadOnlyList<CodexSwitchPoint> LoadCodexSwitchTimeline()
+    {
+        lock (TimelineLock)
+        {
+            if (!File.Exists(TimelineFilePath))
+            {
+                return Array.Empty<CodexSwitchPoint>();
+            }
+            try
+            {
+                return JsonSerializer.Deserialize<List<CodexSwitchPoint>>(File.ReadAllText(TimelineFilePath), NativeHttp.JsonOptions)
+                    ?? new List<CodexSwitchPoint>();
+            }
+            catch
+            {
+                return Array.Empty<CodexSwitchPoint>();
+            }
+        }
+    }
+
+    public static void RecordCodexActiveAccount(string? accountId)
+    {
+        if (string.IsNullOrWhiteSpace(accountId))
+        {
+            return;
+        }
+        var trimmed = accountId.Trim();
+        lock (TimelineLock)
+        {
+            var list = new List<CodexSwitchPoint>();
+            if (File.Exists(TimelineFilePath))
+            {
+                try
+                {
+                    list = JsonSerializer.Deserialize<List<CodexSwitchPoint>>(File.ReadAllText(TimelineFilePath), NativeHttp.JsonOptions)
+                        ?? new List<CodexSwitchPoint>();
+                }
+                catch
+                {
+                }
+            }
+            if (list.Count > 0 && string.Equals(list[^1].AccountId, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            list.Add(new CodexSwitchPoint
+            {
+                AtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                AccountId = trimmed,
+            });
+            if (list.Count > 500)
+            {
+                list.RemoveRange(0, list.Count - 500);
+            }
+            try
+            {
+                var dir = Path.GetDirectoryName(TimelineFilePath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                var tmp = TimelineFilePath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(list, WriteOptions));
+                File.Move(tmp, TimelineFilePath, overwrite: true);
+            }
+            catch
+            {
+            }
+        }
+    }
+
     public static string FilePath => Path.Combine(AppSettings.Directory, "accounts.json");
 
     public AccountStore()
@@ -351,6 +431,7 @@ public sealed class AccountStore
         var cliCodex = CodexApiClient.ReadDiskAuth();
         if (cliCodex != null && !string.IsNullOrEmpty(cliCodex.AccessToken))
         {
+            RecordCodexActiveAccount(cliCodex.AccountId);
             var email = NativeHttp.ReadJwtString(cliCodex.IdToken, "email")
                 ?? NativeHttp.ReadJwtString(cliCodex.AccessToken, "email");
             var existing = this.GetAccounts("codex");
@@ -527,6 +608,7 @@ public sealed class AccountStore
         {
             return false;
         }
+        RecordCodexActiveAccount(target.AccountId ?? target.CodexAuth.AccountId);
         this.SetActiveAccount("codex", target.Id);
         return true;
     }

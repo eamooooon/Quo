@@ -26,7 +26,7 @@ public static class CodexHistoryScope
             }
             return current;
         }
-        bool DayIncluded(CodexHistorySession root, CodexHistoryDay day)
+        bool DayIncluded(CodexHistorySession session, CodexHistorySession root, CodexHistoryDay day)
         {
             if (scope == All)
             {
@@ -37,7 +37,9 @@ public static class CodexHistoryScope
             {
                 return false;
             }
-            var account = !string.IsNullOrWhiteSpace(day.AccountId) ? day.AccountId : root.AccountId;
+            var account = !string.IsNullOrWhiteSpace(day.AccountId)
+                ? day.AccountId
+                : (!string.IsNullOrWhiteSpace(session.AccountId) ? session.AccountId : root.AccountId);
             return string.IsNullOrWhiteSpace(account)
                 || string.Equals(account, history.CurrentAccountId, System.StringComparison.OrdinalIgnoreCase);
         }
@@ -48,21 +50,107 @@ public static class CodexHistoryScope
         foreach (var session in history.Sessions)
         {
             var root = Root(session);
-            var matchedDays = session.Days.Where(day => DayIncluded(root, day)).ToList();
+            var matchedDays = session.Days.Where(day => DayIncluded(session, root, day)).ToList();
             if (matchedDays.Count == 0)
             {
                 continue;
             }
-            var days = matchedDays.Select(day => new LocalUsageDay
-            {
-                Day = day.Day,
-                TotalTokens = day.Tokens,
-                CachedInputTokens = day.CachedInputTokens,
-                EstimatedCostUSD = day.CostUSD,
-                Models = day.Models ?? new List<LocalUsageDayModel>(),
-                Hours = day.Hours,
-                Estimated = session.Estimated,
-            }).ToList();
+            // Merge multiple account-split buckets for the same calendar day when viewing "all".
+            var days = matchedDays
+                .GroupBy(day => day.Day, System.StringComparer.Ordinal)
+                .OrderBy(g => g.Key, System.StringComparer.Ordinal)
+                .Select(g =>
+                {
+                    var items = g.ToList();
+                    if (items.Count == 1)
+                    {
+                        var single = items[0];
+                        return new LocalUsageDay
+                        {
+                            Day = single.Day,
+                            TotalTokens = single.Tokens,
+                            CachedInputTokens = single.CachedInputTokens,
+                            EstimatedCostUSD = single.CostUSD,
+                            Models = single.Models ?? new List<LocalUsageDayModel>(),
+                            Hours = single.Hours,
+                            Estimated = session.Estimated,
+                        };
+                    }
+                    var byModel = new Dictionary<string, (long Total, long Input, long Cached, double Cost, bool HasCost)>(System.StringComparer.OrdinalIgnoreCase);
+                    var byHour = new Dictionary<int, (long Tokens, double Cost, bool HasCost)>();
+                    long sumTokens = 0, sumCached = 0;
+                    double sumCost = 0;
+                    var hasCost = false;
+                    foreach (var d in items)
+                    {
+                        sumTokens += d.Tokens;
+                        sumCached += d.CachedInputTokens ?? 0;
+                        if (d.CostUSD is { } c)
+                        {
+                            sumCost += c;
+                            hasCost = true;
+                        }
+                        if (d.Models != null)
+                        {
+                            foreach (var m in d.Models)
+                            {
+                                byModel.TryGetValue(m.Model, out var cur);
+                                cur.Total += m.TotalTokens;
+                                cur.Input += m.InputTokens ?? 0;
+                                cur.Cached += m.CachedInputTokens;
+                                if (m.EstimatedCostUSD is { } mc)
+                                {
+                                    cur.Cost += mc;
+                                    cur.HasCost = true;
+                                }
+                                byModel[m.Model] = cur;
+                            }
+                        }
+                        if (d.Hours != null)
+                        {
+                            foreach (var h in d.Hours)
+                            {
+                                byHour.TryGetValue(h.Hour, out var cur);
+                                cur.Tokens += h.Tokens;
+                                if (h.EstimatedCostUSD is { } hc)
+                                {
+                                    cur.Cost += hc;
+                                    cur.HasCost = true;
+                                }
+                                byHour[h.Hour] = cur;
+                            }
+                        }
+                    }
+                    return new LocalUsageDay
+                    {
+                        Day = g.Key,
+                        TotalTokens = sumTokens,
+                        CachedInputTokens = sumCached > 0 ? sumCached : null,
+                        EstimatedCostUSD = hasCost ? sumCost : null,
+                        Models = byModel
+                            .OrderByDescending(kv => kv.Value.Cost)
+                            .ThenByDescending(kv => kv.Value.Total)
+                            .Select(kv => new LocalUsageDayModel
+                            {
+                                Model = kv.Key,
+                                TotalTokens = kv.Value.Total,
+                                InputTokens = kv.Value.Input,
+                                CachedInputTokens = kv.Value.Cached,
+                                EstimatedCostUSD = kv.Value.HasCost ? kv.Value.Cost : null,
+                            })
+                            .ToList(),
+                        Hours = byHour.Count > 0
+                            ? byHour.OrderBy(kv => kv.Key).Select(kv => new LocalUsageHour
+                            {
+                                Hour = kv.Key,
+                                Tokens = kv.Value.Tokens,
+                                EstimatedCostUSD = kv.Value.HasCost ? kv.Value.Cost : null,
+                            }).ToList()
+                            : null,
+                        Estimated = session.Estimated,
+                    };
+                })
+                .ToList();
             sessions.Add(new LocalUsageSession
             {
                 Id = session.Id,

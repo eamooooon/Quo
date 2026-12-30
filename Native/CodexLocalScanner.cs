@@ -19,7 +19,7 @@ namespace CodexBar.Windows.Native;
 /// 4) `~/.codex/state_5.sqlite` + `thread_history_1.sqlite` (estimated early threads with pruned rollouts)
 public sealed class CodexLocalScanner
 {
-    private const int IndexVersion = 3;
+    private const int IndexVersion = 4;
     private static readonly byte[] PatternTokenCount = Encoding.UTF8.GetBytes("\"token_count\"");
     private static readonly byte[] PatternSessionMeta = Encoding.UTF8.GetBytes("\"session_meta\"");
     private static readonly byte[] PatternTurnContext = Encoding.UTF8.GetBytes("\"turn_context\"");
@@ -34,6 +34,8 @@ public sealed class CodexLocalScanner
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly PricingCatalog pricing;
     private NativeIndex? index;
+    private IReadOnlyList<AccountStore.CodexSwitchPoint> activeTimeline = Array.Empty<AccountStore.CodexSwitchPoint>();
+    private IReadOnlyDictionary<string, string>? activePlanToAccountMap;
 
     public CodexLocalScanner()
     {
@@ -42,11 +44,13 @@ public sealed class CodexLocalScanner
 
     public sealed record ScanOutput(CostPayload Cost, CodexHistory History);
 
-    public ScanOutput Scan(bool forceRescan = false, int historyDays = 30)
+    public ScanOutput Scan(bool forceRescan = false, int historyDays = 30, IReadOnlyDictionary<string, string>? planToAccountMap = null)
     {
         this.gate.Wait();
         try
         {
+            this.activeTimeline = AccountStore.LoadCodexSwitchTimeline();
+            this.activePlanToAccountMap = planToAccountMap;
             if (forceRescan || this.index == null)
             {
                 this.index = forceRescan ? new NativeIndex() : LoadIndex();
@@ -503,10 +507,42 @@ public sealed class CodexLocalScanner
             record.LatestActivityMs = tsMs;
         }
 
-        var cost = this.pricing.EstimateCodexCostUSD(model, deltaIn, deltaCached, deltaOut, deltaCacheWrite);
-        if (!record.Days.TryGetValue(dayKey, out var byModel))
+        // Attribute each token_count event to the actual active account at that moment
+        // (supports continuing an existing session after switching Codex accounts):
+        // 1) Quo's persisted account-switch timeline when covering tsMs;
+        // 2) Live `rate_limits.plan_type` when uniquely mapped to a known Codex account;
+        // 3) Fallback to session's `creator_account_id`.
+        string? eventAccountId = null;
+        if (this.activeTimeline.Count > 0 && tsMs >= this.activeTimeline[0].AtMs)
         {
-            record.Days[dayKey] = byModel = new Dictionary<string, ModelBucket>(StringComparer.OrdinalIgnoreCase);
+            for (var i = this.activeTimeline.Count - 1; i >= 0; i--)
+            {
+                if (this.activeTimeline[i].AtMs <= tsMs)
+                {
+                    eventAccountId = this.activeTimeline[i].AccountId;
+                    break;
+                }
+            }
+        }
+        if (string.IsNullOrEmpty(eventAccountId)
+            && this.activePlanToAccountMap is { Count: > 0 } planMap
+            && payload.TryGetProperty("rate_limits", out var rlObj)
+            && rlObj.ValueKind == JsonValueKind.Object)
+        {
+            var rawPlan = GetString(rlObj, "plan_type");
+            var normPlan = CodexApiClient.FormatPlanType(rawPlan);
+            if (!string.IsNullOrEmpty(normPlan) && planMap.TryGetValue(normPlan, out var matchedAccId))
+            {
+                eventAccountId = matchedAccId;
+            }
+        }
+        eventAccountId ??= record.AccountId;
+        var bucketKey = string.IsNullOrEmpty(eventAccountId) ? dayKey : $"{dayKey}|{eventAccountId}";
+
+        var cost = this.pricing.EstimateCodexCostUSD(model, deltaIn, deltaCached, deltaOut, deltaCacheWrite);
+        if (!record.Days.TryGetValue(bucketKey, out var byModel))
+        {
+            record.Days[bucketKey] = byModel = new Dictionary<string, ModelBucket>(StringComparer.OrdinalIgnoreCase);
         }
         if (!byModel.TryGetValue(model, out var bucket))
         {
@@ -522,9 +558,9 @@ public sealed class CodexLocalScanner
             bucket.HasCost = true;
         }
 
-        if (!record.Hours.TryGetValue(dayKey, out var byHour))
+        if (!record.Hours.TryGetValue(bucketKey, out var byHour))
         {
-            record.Hours[dayKey] = byHour = new Dictionary<int, HourBucket>();
+            record.Hours[bucketKey] = byHour = new Dictionary<int, HourBucket>();
         }
         var hour = localTime.Hour;
         if (!byHour.TryGetValue(hour, out var hb))
@@ -539,6 +575,12 @@ public sealed class CodexLocalScanner
         }
     }
 
+    private static (string Day, string? AccountId) SplitBucketKey(string key)
+    {
+        var sep = key.IndexOf('|');
+        return sep < 0 ? (key, null) : (key[..sep], sep + 1 < key.Length ? key[(sep + 1)..] : null);
+    }
+
     private static CostPayload BuildCostPayload(List<FileRecord> files, int historyDays)
     {
         var today = DateTime.Today;
@@ -548,8 +590,9 @@ public sealed class CodexLocalScanner
         var dailyMap = new Dictionary<string, Dictionary<string, ModelBucket>>(StringComparer.Ordinal);
         foreach (var file in files)
         {
-            foreach (var (dayKey, byModel) in file.Days)
+            foreach (var (rawKey, byModel) in file.Days)
             {
+                var (dayKey, _) = SplitBucketKey(rawKey);
                 if (string.CompareOrdinal(dayKey, sinceKey) < 0 || string.CompareOrdinal(dayKey, todayKey) > 0)
                 {
                     continue;
@@ -712,9 +755,10 @@ public sealed class CodexLocalScanner
             seen.Add(sid);
             threadById.TryGetValue(sid, out var thread);
             var days = new List<CodexHistoryDay>(item.Days.Count);
-            foreach (var dayKey in item.Days.Keys.OrderBy(k => k, StringComparer.Ordinal))
+            foreach (var rawKey in item.Days.Keys.OrderBy(k => k, StringComparer.Ordinal))
             {
-                var byModel = item.Days[dayKey];
+                var (dayKey, bucketAccountId) = SplitBucketKey(rawKey);
+                var byModel = item.Days[rawKey];
                 long dayTokens = 0;
                 long dayCached = 0;
                 double dayCost = 0;
@@ -741,7 +785,7 @@ public sealed class CodexLocalScanner
                 }
 
                 List<LocalUsageHour>? dayHours = null;
-                if (item.Hours.TryGetValue(dayKey, out var hMap) && hMap.Count > 0)
+                if (item.Hours.TryGetValue(rawKey, out var hMap) && hMap.Count > 0)
                 {
                     dayHours = hMap
                         .OrderBy(kv => kv.Key)
@@ -757,6 +801,7 @@ public sealed class CodexLocalScanner
                 days.Add(new CodexHistoryDay
                 {
                     Day = dayKey,
+                    AccountId = bucketAccountId,
                     Tokens = dayTokens,
                     CachedInputTokens = dayCached,
                     CostUSD = dayHasCost ? dayCost : null,
