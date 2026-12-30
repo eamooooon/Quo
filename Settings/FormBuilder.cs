@@ -569,10 +569,13 @@ public sealed class Section
     public Section(Palette palette)
     {
         this.palette = palette;
+        var cardBg = palette.IsDark
+            ? Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0xAA, 0xF7, 0xF8, 0xFA);
         this.Container = new Border
         {
             CornerRadius = new CornerRadius(10),
-            Background = Palette.Brush(palette.CardBackground),
+            Background = Palette.Brush(cardBg),
             BorderBrush = Palette.Brush(palette.CardBorder),
             BorderThickness = new Thickness(1),
             Child = this.rows,

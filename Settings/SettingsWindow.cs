@@ -68,6 +68,7 @@ public sealed class SettingsWindow : Window
         this.MinWidth = 820;
         this.MinHeight = 540;
         this.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        this.WindowStyle = WindowStyle.None;
         this.FontFamily = Typography.Family;
         this.Background = WindowEffects.SupportsSystemBackdrop
             ? Brushes.Transparent
@@ -108,7 +109,7 @@ public sealed class SettingsWindow : Window
 
         var sidebarScroll = new ScrollViewer
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             Content = this.sidebarRows,
             Focusable = false,
             Padding = new Thickness(0, 2, 0, 8),
@@ -124,19 +125,22 @@ public sealed class SettingsWindow : Window
         this.sidebarCard.Child = sidebarDock;
         root.Children.Add(this.sidebarCard);
 
-        // Right detail canvas with minimal top-right window controls
+        // Right floating rounded canvas matching the sidebar dock symmetrically
         var detailGrid = new Grid();
-        detailGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) });
+        detailGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
         detailGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var captionBar = this.BuildWindowControlsBar();
         detailGrid.Children.Add(captionBar);
 
         Grid.SetRow(this.detail, 1);
-        this.detail.Margin = new Thickness(0, -14, 0, 0);
+        this.detail.Margin = new Thickness(0, -18, 0, 0);
         detailGrid.Children.Add(this.detail);
 
-        this.detailHost.Background = Brushes.Transparent;
+        this.detailHost.CornerRadius = new CornerRadius(12);
+        this.detailHost.Margin = new Thickness(4, 10, 10, 10);
+        this.detailHost.BorderThickness = new Thickness(1);
+        this.detailHost.ClipToBounds = true;
         this.detailHost.Child = detailGrid;
         Grid.SetColumn(this.detailHost, 1);
         root.Children.Add(this.detailHost);
@@ -336,9 +340,14 @@ public sealed class SettingsWindow : Window
     {
         this.palette = Palette.Current;
         this.sidebarCard.Background = Palette.Brush(this.palette.IsDark
-            ? Color.FromArgb(0x5A, 0x1A, 0x1B, 0x1F)
-            : Color.FromArgb(0x96, 0xF5, 0xF6, 0xF9));
+            ? Color.FromArgb(0x62, 0x1A, 0x1B, 0x1F)
+            : Color.FromArgb(0xB8, 0xF4, 0xF5, 0xF8));
         this.sidebarCard.BorderBrush = Palette.Brush(this.palette.CardBorder);
+
+        this.detailHost.Background = Palette.Brush(this.palette.IsDark
+            ? Color.FromArgb(0x78, 0x16, 0x17, 0x1B)
+            : Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
+        this.detailHost.BorderBrush = Palette.Brush(this.palette.CardBorder);
 
         if (this.searchField.Parent is Panel oldParent)
         {
@@ -357,12 +366,12 @@ public sealed class SettingsWindow : Window
                     Background = Palette.Brush(this.palette.Fill),
                     Padding = new Thickness(6, 0, 6, 0),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Child = MenuElements.Text(rightBadge!, Typography.Caption - 1.5, this.palette.Tertiary),
+                    Child = MenuElements.Text(rightBadge!, Typography.Caption - 1.5, this.palette.Secondary),
                 };
                 DockPanel.SetDock(badge, Dock.Right);
                 hdr.Children.Add(badge);
             }
-            hdr.Children.Add(MenuElements.Text(text, Typography.Caption - 0.5, this.palette.Tertiary, FontWeights.SemiBold));
+            hdr.Children.Add(MenuElements.Text(text, Typography.Caption - 0.5, this.palette.Secondary, FontWeights.SemiBold));
             this.sidebarRows.Children.Add(hdr);
         }
 
@@ -604,18 +613,21 @@ public sealed class SettingsWindow : Window
     private FrameworkElement NavRow(string key, string title, string glyph)
     {
         var selected = this.selection == key;
+        var idleColor = this.palette.IsDark
+            ? Color.FromRgb(0xC8, 0xCC, 0xD4)
+            : Color.FromRgb(0x36, 0x39, 0x42);
         var icon = new TextBlock
         {
             Text = glyph,
             FontFamily = Typography.Symbols,
             FontSize = 14,
-            Foreground = Palette.Brush(selected ? this.palette.Primary : this.palette.Secondary),
+            Foreground = Palette.Brush(selected ? this.palette.Primary : idleColor),
             Width = 22,
             TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        return this.SidebarRow(key, title, icon, null);
+        return this.SidebarRow(key, title, icon, null, idleColor);
     }
 
     private FrameworkElement ProviderSidebarRow(ProviderCatalogEntry entry)
@@ -833,8 +845,8 @@ public sealed class SettingsWindow : Window
         var label = MenuElements.Text(
             title,
             Typography.Footnote + 1,
-            selected ? this.palette.Primary : (textColor ?? this.palette.Secondary),
-            selected ? FontWeights.Medium : FontWeights.Normal);
+            selected ? this.palette.Primary : (textColor ?? this.palette.Primary),
+            selected ? FontWeights.SemiBold : FontWeights.Normal);
         label.VerticalAlignment = VerticalAlignment.Center;
         label.TextTrimming = TextTrimming.CharacterEllipsis;
         Grid.SetColumn(label, 1);
