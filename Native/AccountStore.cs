@@ -25,6 +25,7 @@ public sealed class AccountStore
         public string? Label { get; set; }
         public string? Email { get; set; }
         public string? AccountId { get; set; }
+        public List<string>? AliasAccountIds { get; set; }
         public DateTimeOffset AddedAt { get; set; } = DateTimeOffset.UtcNow;
 
         // Provider-specific credential payloads

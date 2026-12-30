@@ -1027,8 +1027,10 @@ public sealed class UsageStore
             ? (active?.AccountId ?? history.CurrentAccountId)
             : (active?.Email ?? history.CurrentAccountId);
 
-        var accountCount = this.accounts.GetAccounts(provider).Count;
-        var includeUnattributed = accountCount < 2;
+        var providerAccounts = this.accounts.GetAccounts(provider);
+        var isPrimaryAccount = providerAccounts.Count < 2
+            || (active != null && string.Equals(providerAccounts[0].Id, active.Id, StringComparison.OrdinalIgnoreCase));
+        var aliases = active?.AliasAccountIds;
         if (state.Scoped is not { } cached
             || !ReferenceEquals(cached.History, history)
             || cached.Scope != scope
@@ -1037,7 +1039,7 @@ public sealed class UsageStore
             var effectiveHistory = string.Equals(history.CurrentAccountId, activeKey, StringComparison.OrdinalIgnoreCase)
                 ? history
                 : new CodexHistory { CurrentAccountId = activeKey, Sessions = history.Sessions };
-            cached = (history, scope, activeKey, CodexHistoryScope.Snapshot(effectiveHistory, scope, includeUnattributed));
+            cached = (history, scope, activeKey, CodexHistoryScope.Snapshot(effectiveHistory, scope, isPrimaryAccount, aliases));
             state.Scoped = cached;
         }
         return cached.Snapshot;

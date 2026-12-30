@@ -14,7 +14,11 @@ public static class CodexHistoryScope
     /// it started tracking accounts, so ChatGPT threads without one count as the current account; relays (custom
     /// providers) and threads tagged with another account only count under "all". Subagents follow the thread that
     /// spawned them.
-    public static LocalUsageSnapshot Snapshot(CodexHistory history, string scope, bool includeUnattributedInCurrent = true)
+    public static LocalUsageSnapshot Snapshot(
+        CodexHistory history,
+        string scope,
+        bool includeUnattributedInCurrent = true,
+        IReadOnlyCollection<string>? aliasAccountIds = null)
     {
         var byId = history.Sessions.GroupBy(session => session.Id).ToDictionary(group => group.Key, group => group.First());
         CodexHistorySession Root(CodexHistorySession session)
@@ -44,7 +48,11 @@ public static class CodexHistoryScope
             {
                 return includeUnattributedInCurrent;
             }
-            return string.Equals(account, history.CurrentAccountId, System.StringComparison.OrdinalIgnoreCase);
+            if (string.Equals(account, history.CurrentAccountId, System.StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return aliasAccountIds != null && aliasAccountIds.Any(id => string.Equals(account, id, System.StringComparison.OrdinalIgnoreCase));
         }
 
         var sessions = new List<LocalUsageSession>();
