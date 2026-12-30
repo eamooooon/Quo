@@ -702,6 +702,13 @@ public sealed class AntigravityApiClient
             return new OAuthClient(envId, envSecret);
         }
 
+        // Reuse previously verified desktop OAuth client saved in credentials if available.
+        var saved = LoadCredentials();
+        if (!string.IsNullOrWhiteSpace(saved?.ClientId) && !string.IsNullOrWhiteSpace(saved.ClientSecret))
+        {
+            return new OAuthClient(saved.ClientId.Trim(), saved.ClientSecret.Trim());
+        }
+
         foreach (var path in CandidateInstallArtifactPaths())
         {
             if (!File.Exists(path))
@@ -785,8 +792,14 @@ public sealed class AntigravityApiClient
         {
             return new OAuthClient(ids[^1], secrets[0]);
         }
-        var secret = (secrets.Count == ids.Count && secrets.Count > 1) ? secrets[^1] : secrets[0];
-        return new OAuthClient(ids[0], secret);
+        if (secrets.Count == ids.Count && secrets.Count > 1)
+        {
+            // Antigravity's desktop loopback client is the final pair in language_server.exe (1071006060591-*).
+            var desktopIdx = ids.FindIndex(id => id.StartsWith("1071006060591-", StringComparison.Ordinal));
+            var idx = desktopIdx >= 0 ? desktopIdx : ids.Count - 1;
+            return new OAuthClient(ids[idx], secrets[idx]);
+        }
+        return new OAuthClient(ids[^1], secrets[^1]);
     }
 
     private static ProviderPayload ErrorPayload(string message) => new()
