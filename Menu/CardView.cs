@@ -28,7 +28,8 @@ public static class CardView
         System.Action<string>? changeUsageScope = null,
         System.Action<TokenActivityGrid>? onActivityGridCreated = null,
         bool animateEntrance = false,
-        List<FrameworkElement>? staggerTargets = null)
+        List<FrameworkElement>? staggerTargets = null,
+        FrameworkElement? accountSwitcher = null)
     {
         var root = new StackPanel
         {
@@ -44,6 +45,13 @@ public static class CardView
         var headerEl = Header(model, palette);
         staggerTargets?.Add(headerEl);
         content.Children.Add(headerEl);
+
+        if (accountSwitcher != null)
+        {
+            accountSwitcher.Margin = new Thickness(0, 8, 0, 2);
+            staggerTargets?.Add(accountSwitcher);
+            content.Children.Add(accountSwitcher);
+        }
 
         if (!model.HasDetails)
         {

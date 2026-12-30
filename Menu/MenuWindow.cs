@@ -544,15 +544,9 @@ public sealed class MenuWindow : Window
         else
         {
             var providerAccounts = store.Accounts(current.Provider);
-            if (providerAccounts.Count >= 2 && current.Provider != "deepseek")
-            {
-                var accSwitcher = this.BuildAccountSwitcher(palette, current.Provider, providerAccounts, store.ActiveAccountId(current.Provider));
-                cardPanel.Children.Add(accSwitcher);
-                if (animate)
-                {
-                    this.activeStaggerTargets.Add(accSwitcher);
-                }
-            }
+            FrameworkElement? accSwitcher = providerAccounts.Count >= 2 && current.Provider != "deepseek"
+                ? this.BuildAccountSwitcher(palette, current.Provider, providerAccounts, store.ActiveAccountId(current.Provider))
+                : null;
             FrameworkElement? card = null;
             var entry = current;
             card = CardView.Build(this.controller.BuildCard(current, palette), palette,
@@ -571,7 +565,8 @@ public sealed class MenuWindow : Window
                 },
                 onActivityGridCreated: grid => this.activeActivityGrid = grid,
                 animateEntrance: animate,
-                staggerTargets: animate ? this.activeStaggerTargets : null);
+                staggerTargets: animate ? this.activeStaggerTargets : null,
+                accountSwitcher: accSwitcher);
             cardPanel.Children.Add(card);
             cardPanel.Children.Add(MenuElements.Separator(palette));
         }
@@ -598,7 +593,7 @@ public sealed class MenuWindow : Window
             ? Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)
             : Color.FromArgb(0x1A, 0x00, 0x00, 0x00);
 
-        var outerRow = new Grid { Margin = new Thickness(10, 8, 10, 2) };
+        var outerRow = new Grid();
         outerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         if (provider == "codex" && !string.IsNullOrEmpty(activeId))
         {
