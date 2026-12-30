@@ -213,7 +213,7 @@ public sealed class AntigravityApiClient
             "response_type=code",
             $"scope={Uri.EscapeDataString(Scopes)}",
             "access_type=offline",
-            "prompt=select_account%20consent",
+            "prompt=consent",
             $"state={Uri.EscapeDataString(state)}",
         });
         return $"{AuthUrl}?{query}";
