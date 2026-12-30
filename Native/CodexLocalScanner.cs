@@ -19,7 +19,7 @@ namespace CodexBar.Windows.Native;
 /// 4) `~/.codex/state_5.sqlite` + `thread_history_1.sqlite` (estimated early threads with pruned rollouts)
 public sealed class CodexLocalScanner
 {
-    private const int IndexVersion = 4;
+    private const int IndexVersion = 5;
     private static readonly byte[] PatternTokenCount = Encoding.UTF8.GetBytes("\"token_count\"");
     private static readonly byte[] PatternSessionMeta = Encoding.UTF8.GetBytes("\"session_meta\"");
     private static readonly byte[] PatternTurnContext = Encoding.UTF8.GetBytes("\"turn_context\"");
@@ -31,11 +31,14 @@ public sealed class CodexLocalScanner
         PropertyNameCaseInsensitive = true,
     };
 
+    public sealed record PlanAccountHint(string AccountId, long NotBeforeMs);
+
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly PricingCatalog pricing;
     private NativeIndex? index;
     private IReadOnlyList<AccountStore.CodexSwitchPoint> activeTimeline = Array.Empty<AccountStore.CodexSwitchPoint>();
-    private IReadOnlyDictionary<string, string>? activePlanToAccountMap;
+    private IReadOnlyDictionary<string, PlanAccountHint>? activePlanToAccountMap;
+    private HashSet<string>? activeKnownAccountIds;
 
     public CodexLocalScanner()
     {
@@ -44,13 +47,20 @@ public sealed class CodexLocalScanner
 
     public sealed record ScanOutput(CostPayload Cost, CodexHistory History);
 
-    public ScanOutput Scan(bool forceRescan = false, int historyDays = 30, IReadOnlyDictionary<string, string>? planToAccountMap = null)
+    public ScanOutput Scan(
+        bool forceRescan = false,
+        int historyDays = 30,
+        IReadOnlyDictionary<string, PlanAccountHint>? planToAccountMap = null,
+        IReadOnlyCollection<string>? knownAccountIds = null)
     {
         this.gate.Wait();
         try
         {
             this.activeTimeline = AccountStore.LoadCodexSwitchTimeline();
             this.activePlanToAccountMap = planToAccountMap;
+            this.activeKnownAccountIds = knownAccountIds is { Count: > 0 }
+                ? new HashSet<string>(knownAccountIds, StringComparer.OrdinalIgnoreCase)
+                : null;
             if (forceRescan || this.index == null)
             {
                 this.index = forceRescan ? new NativeIndex() : LoadIndex();
@@ -526,14 +536,18 @@ public sealed class CodexLocalScanner
         }
         if (string.IsNullOrEmpty(eventAccountId)
             && this.activePlanToAccountMap is { Count: > 0 } planMap
+            && !string.IsNullOrEmpty(record.AccountId)
+            && (this.activeKnownAccountIds == null || this.activeKnownAccountIds.Contains(record.AccountId!))
             && payload.TryGetProperty("rate_limits", out var rlObj)
             && rlObj.ValueKind == JsonValueKind.Object)
         {
             var rawPlan = GetString(rlObj, "plan_type");
             var normPlan = CodexApiClient.FormatPlanType(rawPlan);
-            if (!string.IsNullOrEmpty(normPlan) && planMap.TryGetValue(normPlan, out var matchedAccId))
+            if (!string.IsNullOrEmpty(normPlan)
+                && planMap.TryGetValue(normPlan, out var hint)
+                && tsMs >= hint.NotBeforeMs)
             {
-                eventAccountId = matchedAccId;
+                eventAccountId = hint.AccountId;
             }
         }
         eventAccountId ??= record.AccountId;
