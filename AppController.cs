@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
@@ -21,8 +23,23 @@ public sealed class AppController : IDisposable
 {
     public const string MergedIconKey = "__merged__";
 
+    private sealed class QuotaAlertRecord
+    {
+        public int Threshold { get; set; }
+        public long? ResetAtUnix { get; set; }
+    }
+
+    private sealed class AlertStateFile
+    {
+        public Dictionary<string, QuotaAlertRecord> QuotaAlerts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> AmountAlerts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string AlertStatePath => Path.Combine(AppSettings.Directory, "cache", "alert-state.json");
+
     private readonly Dictionary<string, NotifyIcon> icons = new();
-    private readonly Dictionary<string, int> alertedThresholds = new();
+    private readonly Dictionary<string, QuotaAlertRecord> alertedThresholds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> alertedAmountKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dispatcher dispatcher;
     private readonly ActiveAppWatcher activeAppWatcher;
     private MenuWindow? menu;
@@ -33,6 +50,7 @@ public sealed class AppController : IDisposable
     {
         this.dispatcher = dispatcher;
         this.Settings = AppSettings.Load();
+        this.LoadAlertState();
         WindowEffects.PanelOpacityPercent = this.Settings.PanelOpacityPercent;
         Localization.Load(this.Settings.AppLanguage);
         this.Store = new UsageStore(this.Settings, dispatcher);
@@ -151,7 +169,12 @@ public sealed class AppController : IDisposable
     {
         if (!this.Settings.QuotaWarningNotificationsEnabled)
         {
-            this.alertedThresholds.Clear();
+            if (this.alertedThresholds.Count > 0 || this.alertedAmountKeys.Count > 0)
+            {
+                this.alertedThresholds.Clear();
+                this.alertedAmountKeys.Clear();
+                this.SaveAlertState();
+            }
         }
         this.SyncActiveAppWatcher();
         this.UpdateTrayIcons();
@@ -182,7 +205,75 @@ public sealed class AppController : IDisposable
         ToastNotifications.Show("Quo", body, () => icon?.ShowBalloon("Quo", body, warning: false));
     }
 
-    private readonly Dictionary<string, string> alertedAmountKeys = new();
+    private void LoadAlertState()
+    {
+        try
+        {
+            if (!File.Exists(AlertStatePath))
+            {
+                return;
+            }
+            var parsed = JsonSerializer.Deserialize<AlertStateFile>(File.ReadAllText(AlertStatePath));
+            if (parsed == null)
+            {
+                return;
+            }
+            foreach (var (k, v) in parsed.QuotaAlerts)
+            {
+                if (v != null && v.Threshold > 0)
+                {
+                    this.alertedThresholds[k] = v;
+                }
+            }
+            foreach (var (k, v) in parsed.AmountAlerts)
+            {
+                if (!string.IsNullOrEmpty(v))
+                {
+                    this.alertedAmountKeys[k] = v;
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void SaveAlertState()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(AlertStatePath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            var state = new AlertStateFile
+            {
+                QuotaAlerts = new Dictionary<string, QuotaAlertRecord>(this.alertedThresholds, StringComparer.OrdinalIgnoreCase),
+                AmountAlerts = new Dictionary<string, string>(this.alertedAmountKeys, StringComparer.OrdinalIgnoreCase),
+            };
+            var tmp = AlertStatePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(state));
+            File.Move(tmp, AlertStatePath, overwrite: true);
+        }
+        catch
+        {
+        }
+    }
+
+    private (string ScopeId, string? DisplaySuffix) ResolveAlertAccountScope(ProviderCatalogEntry entry, ProviderPayload payload, UsageSnapshot usage)
+    {
+        var accounts = this.Store.Accounts(entry.Provider);
+        var activeId = this.Store.ActiveAccountId(entry.Provider);
+        var activeAcc = activeId != null ? accounts.FirstOrDefault(a => a.Id == activeId) : null;
+        var scopeId = !string.IsNullOrWhiteSpace(activeId)
+            ? activeId!
+            : (!string.IsNullOrWhiteSpace(payload.Account)
+                ? payload.Account!.Trim()
+                : (!string.IsNullOrWhiteSpace(usage.AccountEmail) ? usage.AccountEmail!.Trim() : "default"));
+        var suffix = accounts.Count >= 2 && activeAcc != null ? activeAcc.ShortLabel : null;
+        return (scopeId, suffix);
+    }
 
     private void CheckQuotaWarnings()
     {
@@ -190,6 +281,7 @@ public sealed class AppController : IDisposable
         {
             return;
         }
+        var dirty = false;
         foreach (var entry in this.Store.EnabledProviders())
         {
             var payload = this.Store.Payload(entry.Provider);
@@ -198,10 +290,14 @@ public sealed class AppController : IDisposable
             {
                 continue;
             }
+            var (accountScope, accountSuffix) = this.ResolveAlertAccountScope(entry, payload!, usage);
 
             if (entry.BalanceOnly)
             {
-                this.CheckBalanceAndSpendWarnings(entry, usage);
+                if (this.CheckBalanceAndSpendWarnings(entry, usage, accountScope, accountSuffix))
+                {
+                    dirty = true;
+                }
                 continue;
             }
 
@@ -227,72 +323,86 @@ public sealed class AppController : IDisposable
                     var isWeekly = extra.Window.WindowMinutes is >= 7200
                         || extra.Title.Contains("weekly", StringComparison.OrdinalIgnoreCase);
                     var th = isWeekly ? weeklyThresholds : sessionThresholds;
+                    var slotKey = $"{entry.Provider}:{accountScope}:{extra.Id}";
                     if (th.Count == 0)
                     {
-                        this.alertedThresholds.Remove($"{entry.Provider}:{extra.Id}");
+                        if (this.alertedThresholds.Remove(slotKey)) dirty = true;
                         continue;
                     }
-                    this.CheckWindowQuota(entry, extra.Id, extra.Title, extra.Window, th);
+                    if (this.CheckWindowQuota(entry, slotKey, accountSuffix, extra.Title, extra.Window, th))
+                    {
+                        dirty = true;
+                    }
                 }
                 continue;
             }
 
+            var primaryKey = $"{entry.Provider}:{accountScope}:primary";
             if (sessionThresholds.Count == 0)
             {
-                this.alertedThresholds.Remove($"{entry.Provider}:primary");
+                if (this.alertedThresholds.Remove(primaryKey)) dirty = true;
             }
-            else
+            else if (this.CheckWindowQuota(entry, primaryKey, accountSuffix, payload?.RateWindowLabels?.Primary ?? entry.SessionLabel, usage.Primary, sessionThresholds))
             {
-                this.CheckWindowQuota(entry, "primary", payload?.RateWindowLabels?.Primary ?? entry.SessionLabel, usage.Primary, sessionThresholds);
+                dirty = true;
             }
 
+            var secondaryKey = $"{entry.Provider}:{accountScope}:secondary";
             if (weeklyThresholds.Count == 0)
             {
-                this.alertedThresholds.Remove($"{entry.Provider}:secondary");
+                if (this.alertedThresholds.Remove(secondaryKey)) dirty = true;
             }
-            else
+            else if (this.CheckWindowQuota(entry, secondaryKey, accountSuffix, payload?.RateWindowLabels?.Secondary ?? entry.WeeklyLabel, usage.Secondary, weeklyThresholds))
             {
-                this.CheckWindowQuota(entry, "secondary", payload?.RateWindowLabels?.Secondary ?? entry.WeeklyLabel, usage.Secondary, weeklyThresholds);
+                dirty = true;
             }
+        }
+        if (dirty)
+        {
+            this.SaveAlertState();
         }
     }
 
-    private void CheckBalanceAndSpendWarnings(ProviderCatalogEntry entry, UsageSnapshot usage)
+    private bool CheckBalanceAndSpendWarnings(ProviderCatalogEntry entry, UsageSnapshot usage, string accountScope, string? accountSuffix)
     {
+        var dirty = false;
+        var balKey = $"{entry.Provider}:{accountScope}:balance";
+        var spendKey = $"{entry.Provider}:{accountScope}:spend";
         var minBalOpt = this.Settings.EffectiveLowBalanceThreshold(entry.Provider);
         var maxSpendOpt = this.Settings.EffectiveDailySpendThreshold(entry.Provider);
         if (minBalOpt == null && maxSpendOpt == null)
         {
-            this.alertedAmountKeys.Remove($"{entry.Provider}:balance");
-            this.alertedAmountKeys.Remove($"{entry.Provider}:spend");
-            return;
+            if (this.alertedAmountKeys.Remove(balKey)) dirty = true;
+            if (this.alertedAmountKeys.Remove(spendKey)) dirty = true;
+            return dirty;
         }
 
         var cost = this.Store.Cost(entry.Provider);
         var currency = cost?.CurrencyCode ?? "CNY";
+        var displayName = string.IsNullOrEmpty(accountSuffix) ? entry.DisplayName : $"{entry.DisplayName} ({accountSuffix})";
 
         // 1. Low balance alert
         if (minBalOpt is { } minBal && minBal > 0
             && TryExtractBalanceAmount(usage.Primary?.ResetDescription, out var currentBal))
         {
-            var balKey = $"{entry.Provider}:balance";
             var token = $"{minBal:F2}";
             if (currentBal <= minBal)
             {
                 if (!this.alertedAmountKeys.TryGetValue(balKey, out var prev) || prev != token)
                 {
                     this.alertedAmountKeys[balKey] = token;
+                    dirty = true;
                     var icon = this.icons.TryGetValue(entry.Provider, out var specific)
                         ? specific
                         : this.icons.Values.FirstOrDefault();
-                    var title = L("windows_balance_alert_title", entry.DisplayName);
+                    var title = L("windows_balance_alert_title", displayName);
                     var body = L("windows_balance_alert_body", UsageFormatter.CurrencyString(currentBal, currency), UsageFormatter.CurrencyString(minBal, currency));
                     ToastNotifications.Show(title, body, () => icon?.ShowBalloon(title, body, warning: true));
                 }
             }
-            else
+            else if (this.alertedAmountKeys.Remove(balKey))
             {
-                this.alertedAmountKeys.Remove(balKey);
+                dirty = true;
             }
         }
 
@@ -300,26 +410,27 @@ public sealed class AppController : IDisposable
         if (maxSpendOpt is { } maxSpend && maxSpend > 0
             && cost?.SessionCostUSD is { } todaySpend)
         {
-            var spendKey = $"{entry.Provider}:spend";
             var todayToken = $"{DateTime.Now:yyyy-MM-dd}:{maxSpend:F2}";
             if (todaySpend >= maxSpend)
             {
                 if (!this.alertedAmountKeys.TryGetValue(spendKey, out var prev) || prev != todayToken)
                 {
                     this.alertedAmountKeys[spendKey] = todayToken;
+                    dirty = true;
                     var icon = this.icons.TryGetValue(entry.Provider, out var specific)
                         ? specific
                         : this.icons.Values.FirstOrDefault();
-                    var title = L("windows_spend_alert_title", entry.DisplayName);
+                    var title = L("windows_spend_alert_title", displayName);
                     var body = L("windows_spend_alert_body", UsageFormatter.CurrencyString(todaySpend, currency), UsageFormatter.CurrencyString(maxSpend, currency));
                     ToastNotifications.Show(title, body, () => icon?.ShowBalloon(title, body, warning: true));
                 }
             }
-            else
+            else if (this.alertedAmountKeys.Remove(spendKey))
             {
-                this.alertedAmountKeys.Remove(spendKey);
+                dirty = true;
             }
         }
+        return dirty;
     }
 
     private static bool TryExtractBalanceAmount(string? text, out double amount)
@@ -333,12 +444,11 @@ public sealed class AppController : IDisposable
         return m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out amount);
     }
 
-    private void CheckWindowQuota(ProviderCatalogEntry entry, string slot, string label, RateWindow? window, List<int> sortedThresholds)
+    private bool CheckWindowQuota(ProviderCatalogEntry entry, string key, string? accountSuffix, string label, RateWindow? window, List<int> sortedThresholds)
     {
-        var key = $"{entry.Provider}:{slot}";
         if (window == null)
         {
-            return;
+            return false;
         }
         var remaining = (int)Math.Round(window.RemainingPercent);
         // Find the lowest threshold currently breached (sortedThresholds is ascending).
@@ -346,20 +456,33 @@ public sealed class AppController : IDisposable
         if (breached == 0)
         {
             // Recovered above all thresholds (e.g. after quota reset): re-arm alerts.
-            this.alertedThresholds.Remove(key);
-            return;
+            return this.alertedThresholds.Remove(key);
         }
-        if (this.alertedThresholds.TryGetValue(key, out var lastAlerted) && lastAlerted <= breached)
+        var resetUnix = window.ResetsAt?.ToUnixTimeSeconds();
+        if (this.alertedThresholds.TryGetValue(key, out var lastAlerted) && lastAlerted.Threshold <= breached)
         {
-            return;
+            // Treat same reset cycle (within 10-minute jitter) as already alerted across restarts and account switches.
+            var sameCycle = !resetUnix.HasValue
+                || !lastAlerted.ResetAtUnix.HasValue
+                || Math.Abs(resetUnix.Value - lastAlerted.ResetAtUnix.Value) < 600;
+            if (sameCycle)
+            {
+                return false;
+            }
         }
-        this.alertedThresholds[key] = breached;
+        this.alertedThresholds[key] = new QuotaAlertRecord
+        {
+            Threshold = breached,
+            ResetAtUnix = resetUnix,
+        };
         var icon = this.icons.TryGetValue(entry.Provider, out var specific)
             ? specific
             : this.icons.Values.FirstOrDefault();
-        var title = L("windows_quota_alert_title", entry.DisplayName);
+        var displayName = string.IsNullOrEmpty(accountSuffix) ? entry.DisplayName : $"{entry.DisplayName} ({accountSuffix})";
+        var title = L("windows_quota_alert_title", displayName);
         var body = L("windows_quota_alert_body", L(label), remaining, breached);
         ToastNotifications.Show(title, body, () => icon?.ShowBalloon(title, body, warning: true));
+        return true;
     }
 
     public void ApplyLanguage()
