@@ -94,6 +94,61 @@ public static class WindowEffects
         }
     }
 
+    /// Applies native Win11 Acrylic glass + rounded corners to a WPF Popup's HWND (must have zero outer margin).
+    public static void ApplyAcrylicToPopup(System.Windows.Controls.Primitives.Popup popup, bool dark)
+    {
+        if (!SupportsSystemBackdrop || popup.Child == null)
+        {
+            return;
+        }
+        if (PresentationSource.FromVisual(popup.Child) is not HwndSource source || source.Handle == IntPtr.Zero)
+        {
+            return;
+        }
+        var handle = source.Handle;
+        var darkMode = dark ? 1 : 0;
+        NativeMethods.DwmSetWindowAttribute(handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
+        var round = NativeMethods.DWMWCP_ROUND;
+        NativeMethods.DwmSetWindowAttribute(handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+        var noBorder = unchecked((int)0xFFFFFFFE);
+        NativeMethods.DwmSetWindowAttribute(handle, NativeMethods.DWMWA_BORDER_COLOR, ref noBorder, sizeof(int));
+        if (source.CompositionTarget != null)
+        {
+            source.CompositionTarget.BackgroundColor = Colors.Transparent;
+        }
+        var margins = new NativeMethods.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        NativeMethods.DwmExtendFrameIntoClientArea(handle, ref margins);
+
+        // Slightly denser than main flyout so overlay text stays crisp while showing real Acrylic blur behind.
+        var pct = Math.Clamp(PanelOpacityPercent + 28, 42, 78);
+        var alpha = (uint)Math.Clamp((int)Math.Round(pct / 100.0 * 255.0), 1, 255);
+        var tint = (alpha << 24) | (dark ? 0x001E1E22u : 0x00FAFAFCu);
+        var accent = new NativeMethods.ACCENT_POLICY
+        {
+            AccentState = NativeMethods.ACCENT_ENABLE_ACRYLICBLURBEHIND,
+            AccentFlags = 2,
+            GradientColor = tint,
+            AnimationId = 0,
+        };
+        var size = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.ACCENT_POLICY>();
+        var ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
+        try
+        {
+            System.Runtime.InteropServices.Marshal.StructureToPtr(accent, ptr, false);
+            var data = new NativeMethods.WINDOWCOMPOSITIONATTRIBDATA
+            {
+                Attribute = NativeMethods.WCA_ACCENT_POLICY,
+                Data = ptr,
+                SizeOfData = size,
+            };
+            NativeMethods.SetWindowCompositionAttribute(handle, ref data);
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr);
+        }
+    }
+
     public static void HideFromAltTab(Window window)
     {
         var handle = new WindowInteropHelper(window).Handle;

@@ -2611,9 +2611,6 @@ public sealed class SettingsWindow : Window
             ? Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)
             : Color.FromArgb(0x0B, 0x00, 0x00, 0x00);
         var bgHover = this.palette.NavHoverBackground;
-        var popupBg = this.palette.IsDark
-            ? Color.FromRgb(0x26, 0x26, 0x28)
-            : Color.FromRgb(0xFC, 0xFC, 0xFD);
 
         var label = MenuElements.Text(L("windows_account_cli_switch"), Typography.Caption, this.palette.Secondary);
         label.VerticalAlignment = VerticalAlignment.Center;
@@ -2628,23 +2625,29 @@ public sealed class SettingsWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
         };
 
+        var glassBg = WindowEffects.SupportsSystemBackdrop
+            ? Color.FromArgb(this.palette.IsDark ? (byte)0x18 : (byte)0x28, this.palette.IsDark ? (byte)0x1E : (byte)0xFF, this.palette.IsDark ? (byte)0x1E : (byte)0xFF, this.palette.IsDark ? (byte)0x22 : (byte)0xFF)
+            : Color.FromArgb(0xE6, this.palette.IsDark ? (byte)0x24 : (byte)0xFA, this.palette.IsDark ? (byte)0x24 : (byte)0xFA, this.palette.IsDark ? (byte)0x28 : (byte)0xFC);
+
         var confirmPopup = new Popup
         {
             PlacementTarget = trigger,
-            Placement = PlacementMode.Bottom,
-            HorizontalOffset = -100,
-            VerticalOffset = 4,
+            Placement = PlacementMode.Custom,
             StaysOpen = false,
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.Fade,
+            CustomPopupPlacementCallback = (popupSize, targetSize, _) => new[]
+            {
+                new CustomPopupPlacement(new Point(targetSize.Width - popupSize.Width, targetSize.Height + 6), PopupPrimaryAxis.Horizontal),
+            },
         };
 
-        var popStack = new StackPanel { Width = 204 };
+        var popStack = new StackPanel { Width = 152 };
         popStack.Children.Add(MenuElements.Text(
             L("windows_account_cli_confirm_title", acc.ShortLabel),
-            Typography.Footnote,
+            Typography.Caption,
             this.palette.Primary,
-            FontWeights.Medium,
+            FontWeights.SemiBold,
             wrapping: TextWrapping.Wrap));
         var hint = MenuElements.Text(
             L("windows_account_cli_confirm_restart"),
@@ -2654,19 +2657,56 @@ public sealed class SettingsWindow : Window
         hint.Margin = new Thickness(0, 3, 0, 0);
         popStack.Children.Add(hint);
 
-        var btnRow = new StackPanel
+        var btnGrid = new UniformGrid
         {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
+            Rows = 1,
+            Columns = 2,
             Margin = new Thickness(0, 10, 0, 0),
         };
-        var cancelBtn = FormBuilder.BuildPillButton(this.palette, L("windows_account_cancel"), null, () =>
+        var cancelBg = this.palette.IsDark
+            ? Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF);
+        var cancelText = MenuElements.Text(L("windows_account_cancel"), Typography.Caption - 1, this.palette.Secondary);
+        cancelText.HorizontalAlignment = HorizontalAlignment.Center;
+        cancelText.VerticalAlignment = VerticalAlignment.Center;
+        var cancelBtn = new Border
         {
+            Height = 26,
+            CornerRadius = new CornerRadius(6),
+            Background = Palette.Brush(cancelBg),
+            BorderBrush = Palette.Brush(this.palette.CardBorder),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            Margin = new Thickness(0, 0, 3, 0),
+            Child = cancelText,
+        };
+        cancelBtn.MouseEnter += (_, _) => cancelBtn.Background = Palette.Brush(this.palette.NavHoverBackground);
+        cancelBtn.MouseLeave += (_, _) => cancelBtn.Background = Palette.Brush(cancelBg);
+        cancelBtn.MouseLeftButtonUp += (_, args) =>
+        {
+            args.Handled = true;
             confirmPopup.IsOpen = false;
-        }, ghost: true);
-        cancelBtn.Margin = new Thickness(0, 0, 6, 0);
-        var okBtn = FormBuilder.BuildPillButton(this.palette, L("windows_account_cli_confirm_ok"), null, () =>
+        };
+
+        var okText = MenuElements.Text(L("windows_account_cli_confirm_ok"), Typography.Caption - 1, Colors.White, FontWeights.Medium);
+        okText.HorizontalAlignment = HorizontalAlignment.Center;
+        okText.VerticalAlignment = VerticalAlignment.Center;
+        var okBg = this.palette.Accent;
+        var okHoverBg = Color.FromArgb(0xDD, okBg.R, okBg.G, okBg.B);
+        var okBtn = new Border
         {
+            Height = 26,
+            CornerRadius = new CornerRadius(6),
+            Background = Palette.Brush(okBg),
+            Cursor = Cursors.Hand,
+            Margin = new Thickness(3, 0, 0, 0),
+            Child = okText,
+        };
+        okBtn.MouseEnter += (_, _) => okBtn.Background = Palette.Brush(okHoverBg);
+        okBtn.MouseLeave += (_, _) => okBtn.Background = Palette.Brush(okBg);
+        okBtn.MouseLeftButtonUp += (_, args) =>
+        {
+            args.Handled = true;
             confirmPopup.IsOpen = false;
             if (store.SwitchCodexCliLogin(targetId, out var err, restartDesktopApp: true))
             {
@@ -2676,28 +2716,21 @@ public sealed class SettingsWindow : Window
             {
                 MessageBox.Show(this, L("windows_account_cli_switch_failed", err), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
             }
-        }, accent: true);
-        btnRow.Children.Add(cancelBtn);
-        btnRow.Children.Add(okBtn);
-        popStack.Children.Add(btnRow);
+        };
+        btnGrid.Children.Add(cancelBtn);
+        btnGrid.Children.Add(okBtn);
+        popStack.Children.Add(btnGrid);
 
         confirmPopup.Child = new Border
         {
             CornerRadius = new CornerRadius(8),
-            Background = Palette.Brush(popupBg),
+            Background = Palette.Brush(glassBg),
             BorderBrush = Palette.Brush(this.palette.CardBorder),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 10, 12, 10),
-            Margin = new Thickness(12, 4, 12, 14),
+            Padding = new Thickness(10, 9, 10, 9),
             Child = popStack,
-            Effect = new System.Windows.Media.Effects.DropShadowEffect
-            {
-                Color = Colors.Black,
-                BlurRadius = 12,
-                ShadowDepth = 3,
-                Opacity = this.palette.IsDark ? 0.36 : 0.12,
-            },
         };
+        confirmPopup.Opened += (_, _) => WindowEffects.ApplyAcrylicToPopup(confirmPopup, this.palette.IsDark);
 
         var pressedWhileClosed = false;
         trigger.MouseEnter += (_, _) =>
