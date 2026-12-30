@@ -1780,6 +1780,8 @@ public sealed class SettingsWindow : Window
             head.Info(L("Status"), !string.IsNullOrWhiteSpace(status.Description) ? status.Description!.Trim() : StatusLabel(status.Indicator));
         }
 
+        this.AccountsSection(form, entry);
+
         this.UsageSection(form, entry, model);
 
         if (store.Error(entry.Provider) is { } fetchError)
@@ -1836,8 +1838,6 @@ public sealed class SettingsWindow : Window
                     this.ShowPane();
                 });
         }
-
-        this.AccountsSection(form, entry);
 
         var alertsSection = form.Section(L("quota_warnings_title"));
         this.AddProviderAlertRow(alertsSection, entry, L("windows_alert_mode_title"));
@@ -2032,11 +2032,7 @@ public sealed class SettingsWindow : Window
             var groupRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             if (entry.Provider == "antigravity" && store.IsAntigravityLoginRunning && !string.IsNullOrEmpty(store.PendingAntigravityLoginUrl))
             {
-                var loginUrl = store.PendingAntigravityLoginUrl!;
-                var copyBtn = this.PillActionButton(L("windows_copy_login_link"), "\uE8C8", () =>
-                {
-                    try { Clipboard.SetText(loginUrl); } catch { }
-                });
+                var copyBtn = this.BuildCopyLinkButton(store.PendingAntigravityLoginUrl!);
                 copyBtn.Margin = new Thickness(0, 0, 6, 0);
                 groupRight.Children.Add(copyBtn);
             }
@@ -2878,11 +2874,7 @@ public sealed class SettingsWindow : Window
             var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             if (running && !string.IsNullOrEmpty(store.PendingAntigravityLoginUrl))
             {
-                var loginUrl = store.PendingAntigravityLoginUrl!;
-                var copyBtn = FormBuilder.BuildPillButton(this.palette, L("windows_copy_login_link"), "\uE8C8", () =>
-                {
-                    try { Clipboard.SetText(loginUrl); } catch { }
-                });
+                var copyBtn = this.BuildCopyLinkButton(store.PendingAntigravityLoginUrl!);
                 copyBtn.Margin = new Thickness(0, 0, 8, 0);
                 actions.Children.Add(copyBtn);
             }
@@ -3155,40 +3147,175 @@ public sealed class SettingsWindow : Window
         _ => L("status_unknown"),
     };
 
+    private FrameworkElement BuildCopyLinkButton(string url)
+    {
+        var bgNormal = this.palette.IsDark
+            ? Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x0A, 0x00, 0x00, 0x00);
+        var bgHover = this.palette.NavHoverBackground;
+
+        var icon = new TextBlock
+        {
+            Text = "\uE8C8",
+            FontFamily = Typography.Symbols,
+            FontSize = 11,
+            Foreground = Palette.Brush(this.palette.Secondary),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 0),
+        };
+        var label = MenuElements.Text(L("windows_copy_login_link"), Typography.Caption, this.palette.Secondary);
+        label.VerticalAlignment = VerticalAlignment.Center;
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(icon);
+        row.Children.Add(label);
+
+        var btn = new Border
+        {
+            Height = 26,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 0, 10, 0),
+            Background = Palette.Brush(bgNormal),
+            Child = row,
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        btn.MouseEnter += (_, _) =>
+        {
+            btn.Background = Palette.Brush(bgHover);
+            icon.Foreground = Palette.Brush(this.palette.Primary);
+            label.Foreground = Palette.Brush(this.palette.Primary);
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            btn.Background = Palette.Brush(bgNormal);
+            icon.Foreground = Palette.Brush(this.palette.Secondary);
+            label.Foreground = Palette.Brush(this.palette.Secondary);
+        };
+        btn.MouseLeftButtonUp += async (_, args) =>
+        {
+            args.Handled = true;
+            try
+            {
+                Clipboard.SetText(url);
+            }
+            catch
+            {
+                return;
+            }
+            icon.Text = "\uE73E";
+            label.Text = L("windows_copied");
+            icon.Foreground = Palette.Brush(this.palette.AccentText);
+            label.Foreground = Palette.Brush(this.palette.AccentText);
+            await System.Threading.Tasks.Task.Delay(1500);
+            icon.Text = "\uE8C8";
+            label.Text = L("windows_copy_login_link");
+            icon.Foreground = Palette.Brush(this.palette.Secondary);
+            label.Foreground = Palette.Brush(this.palette.Secondary);
+        };
+        return btn;
+    }
+
     /// `ProviderMetricsInlineView` under the "Usage" header.
     private void UsageSection(FormBuilder form, ProviderCatalogEntry entry, CardModel model)
     {
+        var store = this.controller.Store;
+        var accounts = store.Accounts(entry.Provider);
         var usage = form.Section(L("Usage"));
         var hasContent = false;
-        foreach (var metric in model.Metrics)
+
+        if (accounts.Count >= 2 && entry.Provider != "deepseek")
         {
-            usage.Custom(this.MetricInlineRow(metric, model.ProgressColor));
-            hasContent = true;
-        }
-        if (model.UsageNotes.Count > 0)
-        {
-            var notes = new StackPanel();
-            foreach (var note in model.UsageNotes)
+            foreach (var acc in accounts)
             {
-                notes.Children.Add(MenuElements.Text(note, Typography.Footnote, this.palette.Secondary, wrapping: TextWrapping.Wrap, maxLines: 2));
+                var accPayload = store.PayloadForAccount(entry.Provider, acc.Id);
+                var accModel = accPayload != null
+                    ? CardModelBuilder.Build(new CardModelBuilder.Input(
+                        entry,
+                        accPayload,
+                        null,
+                        accPayload.Error?.Message,
+                        false,
+                        false,
+                        false,
+                        this.S,
+                        this.palette.Primary,
+                        DateTimeOffset.Now))
+                    : null;
+
+                var block = new StackPanel { Margin = new Thickness(0, 2, 0, 2) };
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+                titleRow.Children.Add(MenuElements.Text(acc.DisplayName, Typography.Footnote + 0.5, this.palette.Primary, FontWeights.SemiBold));
+                if (!string.IsNullOrWhiteSpace(accModel?.PlanText))
+                {
+                    titleRow.Children.Add(new Border
+                    {
+                        CornerRadius = new CornerRadius(4),
+                        Background = Palette.Brush(this.palette.Fill),
+                        Padding = new Thickness(6, 0, 6, 0),
+                        Margin = new Thickness(6, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = MenuElements.Text(accModel!.PlanText!, Typography.Caption - 1, this.palette.Secondary),
+                    });
+                }
+                if (!string.IsNullOrWhiteSpace(accModel?.CreditsText))
+                {
+                    var cred = MenuElements.Text(accModel!.CreditsText!, Typography.Caption, this.palette.Secondary);
+                    cred.Margin = new Thickness(8, 0, 0, 0);
+                    cred.VerticalAlignment = VerticalAlignment.Center;
+                    titleRow.Children.Add(cred);
+                }
+                block.Children.Add(titleRow);
+
+                if (accModel is { Metrics.Count: > 0 })
+                {
+                    foreach (var metric in accModel.Metrics)
+                    {
+                        var rowEl = this.MetricInlineRow(metric, accModel.ProgressColor);
+                        rowEl.Margin = new Thickness(0, 2, 0, 6);
+                        block.Children.Add(rowEl);
+                    }
+                }
+                else
+                {
+                    block.Children.Add(MenuElements.Text(L("windows_accounts_not_loaded"), Typography.Footnote, this.palette.Tertiary));
+                }
+                usage.Custom(block);
+                hasContent = true;
             }
-            usage.Custom(notes);
-            hasContent = true;
         }
-        if (model.CreditsText != null)
+        else
         {
-            usage.Info(L("Credits"), model.CreditsText);
-            hasContent = true;
-        }
-        if (model.LimitResetCredits is { } resetCredits)
-        {
-            usage.Custom(this.ResetCreditsInlineRow(resetCredits));
-            hasContent = true;
-        }
-        if (model.ProviderCost is { } cost)
-        {
-            usage.Custom(this.CostInlineRow(cost, model.ProgressColor));
-            hasContent = true;
+            foreach (var metric in model.Metrics)
+            {
+                usage.Custom(this.MetricInlineRow(metric, model.ProgressColor));
+                hasContent = true;
+            }
+            if (model.UsageNotes.Count > 0)
+            {
+                var notes = new StackPanel();
+                foreach (var note in model.UsageNotes)
+                {
+                    notes.Children.Add(MenuElements.Text(note, Typography.Footnote, this.palette.Secondary, wrapping: TextWrapping.Wrap, maxLines: 2));
+                }
+                usage.Custom(notes);
+                hasContent = true;
+            }
+            if (model.CreditsText != null)
+            {
+                usage.Info(L("Credits"), model.CreditsText);
+                hasContent = true;
+            }
+            if (model.LimitResetCredits is { } resetCredits)
+            {
+                usage.Custom(this.ResetCreditsInlineRow(resetCredits));
+                hasContent = true;
+            }
+            if (model.ProviderCost is { } cost)
+            {
+                usage.Custom(this.CostInlineRow(cost, model.ProgressColor));
+                hasContent = true;
+            }
         }
         if (model.InlineDashboard is { } dash && dash.Kpis.Count > 0)
         {
