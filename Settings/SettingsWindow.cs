@@ -3327,7 +3327,7 @@ public sealed class SettingsWindow : Window
             usageModel = CardModelBuilder.Build(new CardModelBuilder.Input(
                 entry,
                 scopedPayload,
-                isAll ? store.EffectiveCost(entry.Provider) : null,
+                store.EffectiveCost(entry.Provider),
                 scopedPayload?.Error?.Message,
                 false,
                 false,
