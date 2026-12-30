@@ -51,6 +51,7 @@ public sealed class SettingsWindow : Window
     private bool sidebarDragInProgress;
     private string? editingAccountId;
     private string? inlineAddProvider;
+    private readonly Dictionary<string, string> detailUsageScope = new(StringComparer.OrdinalIgnoreCase);
     private Point? accountDragOrigin;
     private string? accountDragKey;
     private bool accountDragInProgress;
@@ -2476,6 +2477,10 @@ public sealed class SettingsWindow : Window
         {
             metaParts.Add(UsageFormatter.UpdatedString(updated, DateTimeOffset.Now));
         }
+        if (!string.IsNullOrWhiteSpace(cardModel?.CreditsText))
+        {
+            metaParts.Add(cardModel!.CreditsText!);
+        }
         if (metaParts.Count > 0)
         {
             var metaLine = MenuElements.Text(string.Join(" · ", metaParts), Typography.Footnote, this.palette.Secondary);
@@ -2797,7 +2802,6 @@ public sealed class SettingsWindow : Window
         string? footer = entry.Provider switch
         {
             "antigravity" => L("windows_antigravity_login_hint"),
-            "codex" => L("windows_codex_add_hint"),
             _ when entry.SupportsAPIKey => L("windows_api_key_hint"),
             _ => null,
         };
@@ -3216,75 +3220,62 @@ public sealed class SettingsWindow : Window
         return btn;
     }
 
-    /// `ProviderMetricsInlineView` under the "Usage" header.
+    /// `ProviderMetricsInlineView` under the "Usage" header:
+    /// When accounts are already listed above (with their own quota bars & credits), focus strictly on token/cost usage
+    /// with a clean `[ All | Account 1 | Account 2 ]` scope switcher so there is zero duplication.
     private void UsageSection(FormBuilder form, ProviderCatalogEntry entry, CardModel model)
     {
         var store = this.controller.Store;
         var accounts = store.Accounts(entry.Provider);
-        var usage = form.Section(L("Usage"));
-        var hasContent = false;
+        var hasAccountCards = accounts.Count > 0
+            && (entry.Provider is "antigravity" or "codex"
+                || entry.SupportsAPIKey
+                || entry.ManualCookieSupported
+                || AppController.LoginCommand(entry.Provider) != null);
+        var supportsPerAccountUsage = UsageStore.HasSessionHistory(entry.Provider) && accounts.Count >= 2;
 
-        if (accounts.Count >= 2 && entry.Provider != "deepseek")
+        string selectedScope = "all";
+        if (supportsPerAccountUsage)
         {
-            foreach (var acc in accounts)
+            if (this.detailUsageScope.TryGetValue(entry.Provider, out var saved)
+                && (saved == "all" || accounts.Any(a => string.Equals(a.Id, saved, StringComparison.OrdinalIgnoreCase))))
             {
-                var accPayload = store.PayloadForAccount(entry.Provider, acc.Id);
-                var accModel = accPayload != null
-                    ? CardModelBuilder.Build(new CardModelBuilder.Input(
-                        entry,
-                        accPayload,
-                        null,
-                        accPayload.Error?.Message,
-                        false,
-                        false,
-                        false,
-                        this.S,
-                        this.palette.Primary,
-                        DateTimeOffset.Now))
-                    : null;
-
-                var block = new StackPanel { Margin = new Thickness(0, 2, 0, 2) };
-                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-                titleRow.Children.Add(MenuElements.Text(acc.DisplayName, Typography.Footnote + 0.5, this.palette.Primary, FontWeights.SemiBold));
-                if (!string.IsNullOrWhiteSpace(accModel?.PlanText))
-                {
-                    titleRow.Children.Add(new Border
-                    {
-                        CornerRadius = new CornerRadius(4),
-                        Background = Palette.Brush(this.palette.Fill),
-                        Padding = new Thickness(6, 0, 6, 0),
-                        Margin = new Thickness(6, 0, 0, 0),
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Child = MenuElements.Text(accModel!.PlanText!, Typography.Caption - 1, this.palette.Secondary),
-                    });
-                }
-                if (!string.IsNullOrWhiteSpace(accModel?.CreditsText))
-                {
-                    var cred = MenuElements.Text(accModel!.CreditsText!, Typography.Caption, this.palette.Secondary);
-                    cred.Margin = new Thickness(8, 0, 0, 0);
-                    cred.VerticalAlignment = VerticalAlignment.Center;
-                    titleRow.Children.Add(cred);
-                }
-                block.Children.Add(titleRow);
-
-                if (accModel is { Metrics.Count: > 0 })
-                {
-                    foreach (var metric in accModel.Metrics)
-                    {
-                        var rowEl = this.MetricInlineRow(metric, accModel.ProgressColor);
-                        rowEl.Margin = new Thickness(0, 2, 0, 6);
-                        block.Children.Add(rowEl);
-                    }
-                }
-                else
-                {
-                    block.Children.Add(MenuElements.Text(L("windows_accounts_not_loaded"), Typography.Footnote, this.palette.Tertiary));
-                }
-                usage.Custom(block);
-                hasContent = true;
+                selectedScope = saved;
+            }
+            else
+            {
+                this.detailUsageScope[entry.Provider] = "all";
             }
         }
+
+        Section usage;
+        if (supportsPerAccountUsage)
+        {
+            var headerRow = new DockPanel { LastChildFill = true };
+            var scopeOpts = new List<(string Value, string Label)> { ("all", L("windows_scope_all")) };
+            foreach (var acc in accounts)
+            {
+                scopeOpts.Add((acc.Id, acc.ShortLabel));
+            }
+            var seg = FormBuilder.BuildSegmented(this.palette, scopeOpts, selectedScope, chosen =>
+            {
+                this.detailUsageScope[entry.Provider] = chosen;
+                this.ShowPane();
+            });
+            DockPanel.SetDock(seg, Dock.Right);
+            headerRow.Children.Add(seg);
+            var title = MenuElements.Text(L("Usage"), Typography.Footnote + 0.5, this.palette.Secondary, FontWeights.SemiBold);
+            title.VerticalAlignment = VerticalAlignment.Center;
+            headerRow.Children.Add(title);
+            usage = form.SectionWithHeader(headerRow);
+        }
         else
+        {
+            usage = form.Section(L("Usage"));
+        }
+
+        var hasContent = false;
+        if (!hasAccountCards)
         {
             foreach (var metric in model.Metrics)
             {
@@ -3311,13 +3302,43 @@ public sealed class SettingsWindow : Window
                 usage.Custom(this.ResetCreditsInlineRow(resetCredits));
                 hasContent = true;
             }
-            if (model.ProviderCost is { } cost)
-            {
-                usage.Custom(this.CostInlineRow(cost, model.ProgressColor));
-                hasContent = true;
-            }
         }
-        if (model.InlineDashboard is { } dash && dash.Kpis.Count > 0)
+        if (model.ProviderCost is { } cost)
+        {
+            usage.Custom(this.CostInlineRow(cost, model.ProgressColor));
+            hasContent = true;
+        }
+
+        CardModel usageModel = model;
+        if (supportsPerAccountUsage)
+        {
+            var isAll = selectedScope == "all";
+            var localSnap = store.LocalUsageForAccount(entry.Provider, isAll ? null : selectedScope);
+            var scopedPayload = isAll
+                ? store.Payload(entry.Provider)
+                : (store.PayloadForAccount(entry.Provider, selectedScope) ?? store.Payload(entry.Provider));
+            var tempSettings = new AppSettings
+            {
+                CodexUsageScope = isAll ? CodexHistoryScope.All : CodexHistoryScope.Current,
+                ShowAntigravityClaudeQuota = this.S.ShowAntigravityClaudeQuota,
+                UsageBarsShowUsed = this.S.UsageBarsShowUsed,
+                ResetTimesShowAbsolute = this.S.ResetTimesShowAbsolute,
+            };
+            usageModel = CardModelBuilder.Build(new CardModelBuilder.Input(
+                entry,
+                scopedPayload,
+                isAll ? store.EffectiveCost(entry.Provider) : null,
+                scopedPayload?.Error?.Message,
+                false,
+                false,
+                store.IsLoadingLocalUsage(entry.Provider),
+                tempSettings,
+                this.palette.Primary,
+                DateTimeOffset.Now,
+                LocalDaily: localSnap?.Daily));
+        }
+
+        if (usageModel.InlineDashboard is { } dash && dash.Kpis.Count > 0)
         {
             var tileBg = this.palette.IsDark
                 ? Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)
@@ -3350,7 +3371,7 @@ public sealed class SettingsWindow : Window
             usage.Custom(grid);
             hasContent = true;
         }
-        else if (model.TokenUsage is { } tokens)
+        else if (usageModel.TokenUsage is { } tokens)
         {
             usage.Custom(this.InlineTextRow(tokens.Header, tokens.SessionLine));
             usage.Custom(this.InlineTextRow("", tokens.MonthLine));
@@ -3360,7 +3381,7 @@ public sealed class SettingsWindow : Window
         {
             var placeholder = !entry.Enabled
                 ? L("Disabled — no recent data")
-                : this.controller.Store.IsRefreshing ? L("Refreshing") : model.Placeholder ?? L("No usage yet");
+                : store.IsRefreshing ? L("Refreshing") : model.Placeholder ?? L("No usage yet");
             usage.Text(placeholder);
         }
     }

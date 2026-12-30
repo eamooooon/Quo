@@ -1048,6 +1048,34 @@ public sealed class UsageStore
         return cached.Snapshot;
     }
 
+    /// Computes local session usage for either "all" (`accountId == null`) or a specific account in Settings.
+    public LocalUsageSnapshot? LocalUsageForAccount(string provider, string? accountId)
+    {
+        if (!HasSessionHistory(provider) || this.HistoryFor(provider) is not { History: { } history })
+        {
+            return null;
+        }
+        if (string.IsNullOrEmpty(accountId))
+        {
+            return CodexHistoryScope.Snapshot(history, CodexHistoryScope.All, includeUnattributedInCurrent: true);
+        }
+        var providerAccounts = this.accounts.GetAccounts(provider);
+        var target = providerAccounts.FirstOrDefault(a => string.Equals(a.Id, accountId, StringComparison.OrdinalIgnoreCase));
+        if (target == null)
+        {
+            return CodexHistoryScope.Snapshot(history, CodexHistoryScope.All, includeUnattributedInCurrent: true);
+        }
+        var targetKey = provider == "codex"
+            ? (target.AccountId ?? history.CurrentAccountId)
+            : (target.Email ?? history.CurrentAccountId);
+        var isPrimary = providerAccounts.Count < 2
+            || string.Equals(providerAccounts[0].Id, target.Id, StringComparison.OrdinalIgnoreCase);
+        var effectiveHistory = string.Equals(history.CurrentAccountId, targetKey, StringComparison.OrdinalIgnoreCase)
+            ? history
+            : new CodexHistory { CurrentAccountId = targetKey, Sessions = history.Sessions };
+        return CodexHistoryScope.Snapshot(effectiveHistory, CodexHistoryScope.Current, isPrimary, target.AliasAccountIds);
+    }
+
     public bool IsLoadingLocalUsage(string provider) =>
         this.histories.TryGetValue(provider, out var state) && state.Task != null;
 
