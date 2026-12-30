@@ -2142,9 +2142,11 @@ public sealed class SettingsWindow : Window
         var store = this.controller.Store;
         if (entry.Provider == "codex")
         {
-            var actions = new StackPanel { Orientation = Orientation.Horizontal };
-            var loginBtn = this.PillActionButton(L("windows_account_add"), "\uE756", () => this.controller.RunLogin(entry), accent: true);
-            loginBtn.Margin = new Thickness(0, 0, 8, 0);
+            var actions = new WrapPanel { Orientation = Orientation.Horizontal };
+            var loginBtn = this.PillActionButton(L("windows_account_codex_browser_login"), "\uE774", () => this.controller.RunLogin(entry, codexDeviceAuth: false), accent: true);
+            loginBtn.Margin = new Thickness(0, 0, 6, 4);
+            var deviceBtn = this.PillActionButton(L("windows_account_codex_device_short"), "\uE8C9", () => this.controller.RunLogin(entry, codexDeviceAuth: true));
+            deviceBtn.Margin = new Thickness(0, 0, 6, 4);
             var importBtn = this.PillActionButton(L("windows_account_import_codex"), "\uE896", () =>
             {
                 var imported = store.ImportCodexCliAccount();
@@ -2159,7 +2161,9 @@ public sealed class SettingsWindow : Window
                 }
                 this.ShowPane();
             });
+            importBtn.Margin = new Thickness(0, 0, 0, 4);
             actions.Children.Add(loginBtn);
+            actions.Children.Add(deviceBtn);
             actions.Children.Add(importBtn);
             section.Row(L("windows_account_add"), L("windows_codex_add_hint"), actions);
         }
@@ -2348,13 +2352,31 @@ public sealed class SettingsWindow : Window
         }
         else
         {
+            var isDiskCodex = entry.Provider == "codex"
+                && string.Equals(store.DiskCodexAccountId(), targetId, StringComparison.OrdinalIgnoreCase);
+            if (entry.Provider == "codex" && !isDiskCodex && acc.CodexAuth != null)
+            {
+                var cliSwitchBtn = this.PillActionButton(L("windows_account_cli_switch"), null, () =>
+                {
+                    if (store.SwitchCodexCliLogin(targetId, out var err))
+                    {
+                        this.ShowPane();
+                    }
+                    else if (!string.IsNullOrEmpty(err))
+                    {
+                        MessageBox.Show(this, L("windows_account_cli_switch_failed", err), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
+                }, accent: false, ghost: false);
+                cliSwitchBtn.Margin = new Thickness(0, 0, 4, 0);
+                controls.Children.Add(cliSwitchBtn);
+            }
             if (!isActive)
             {
                 var switchBtn = this.PillActionButton(L("windows_account_switch"), null, () =>
                 {
                     store.SelectAccount(entry.Provider, targetId);
                     this.ShowPane();
-                }, accent: false, ghost: false);
+                }, accent: false, ghost: true);
                 switchBtn.Margin = new Thickness(0, 0, 4, 0);
                 controls.Children.Add(switchBtn);
             }
@@ -2415,6 +2437,21 @@ public sealed class SettingsWindow : Window
                 Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = MenuElements.Text(L("windows_account_current"), Typography.Caption - 1, this.palette.AccentText, FontWeights.Medium),
+            });
+        }
+        if (entry.Provider == "codex"
+            && string.Equals(store.DiskCodexAccountId(), acc.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            leftHeader.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Background = Palette.Brush(this.palette.Fill),
+                BorderBrush = Palette.Brush(this.palette.CardBorder),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(6, 0, 6, 0),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = MenuElements.Text(L("windows_account_cli_active"), Typography.Caption - 1, this.palette.Secondary),
             });
         }
         if (!string.IsNullOrWhiteSpace(cardModel?.PlanText))

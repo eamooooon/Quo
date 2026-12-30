@@ -714,14 +714,20 @@ public sealed class AppController : IDisposable
         _ => null,
     };
 
-    public void RunLogin(ProviderCatalogEntry entry)
+    public void RunLogin(ProviderCatalogEntry entry, bool codexDeviceAuth = false)
     {
         if (entry.Provider == "antigravity")
         {
             _ = this.RunAntigravityLoginAsync();
             return;
         }
-        var command = LoginCommand(entry.Provider);
+        if (entry.Provider == "codex")
+        {
+            this.Store.SyncDiskCodexBeforeLogin();
+        }
+        var command = entry.Provider == "codex" && codexDeviceAuth
+            ? "codex login --device-auth"
+            : LoginCommand(entry.Provider);
         if (command == null)
         {
             this.OpenSettings(entry.Provider);

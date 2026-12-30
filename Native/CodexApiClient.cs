@@ -37,6 +37,63 @@ public sealed class CodexApiClient
 
     public static CodexAuth? ReadDiskAuth() => LoadAuth();
 
+    /// Atomically writes an account's OAuth tokens into `~/.codex/auth.json`, preserving unrelated keys (e.g. OPENAI_API_KEY).
+    public static bool WriteDiskAuth(AccountStore.CodexAuthData auth, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(auth.AccessToken))
+        {
+            error = "Selected account has no Codex OAuth token.";
+            return false;
+        }
+        try
+        {
+            var dir = ResolveCodexHome();
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "auth.json");
+            JsonObject root;
+            if (File.Exists(path))
+            {
+                root = JsonNode.Parse(File.ReadAllText(path))?.AsObject() ?? new JsonObject();
+            }
+            else
+            {
+                root = new JsonObject { ["auth_mode"] = "chatgpt" };
+            }
+            var tokens = root["tokens"] as JsonObject ?? new JsonObject();
+            tokens["access_token"] = auth.AccessToken;
+            tokens["refresh_token"] = auth.RefreshToken ?? "";
+            if (!string.IsNullOrEmpty(auth.IdToken))
+            {
+                tokens["id_token"] = auth.IdToken;
+            }
+            else
+            {
+                tokens.Remove("id_token");
+            }
+            if (!string.IsNullOrEmpty(auth.AccountId))
+            {
+                tokens["account_id"] = auth.AccountId;
+            }
+            else
+            {
+                tokens.Remove("account_id");
+            }
+            root["tokens"] = tokens;
+            root["last_refresh"] = (auth.LastRefresh ?? DateTimeOffset.UtcNow).ToUniversalTime().ToString("O");
+
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tmp, path, overwrite: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
     public async Task<ProviderPayload> FetchAsync(
         AccountStore.ProviderAccount? account = null,
         AccountStore? accountStore = null,

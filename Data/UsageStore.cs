@@ -650,6 +650,27 @@ public sealed class UsageStore
         return acc;
     }
 
+    public void SyncDiskCodexBeforeLogin() => this.accounts.SyncCurrentDiskCodexAccount();
+
+    public string? DiskCodexAccountId() => this.accounts.GetDiskCodexAccountId();
+
+    public bool SwitchCodexCliLogin(string accountId, out string? error)
+    {
+        if (!this.accounts.SwitchCodexCliLogin(accountId, out error))
+        {
+            return false;
+        }
+        if (this.accountPayloads.TryGetValue($"codex:{accountId}", out var cached))
+        {
+            this.Payloads["codex"] = cached;
+            this.Errors.Remove("codex");
+            this.StaleProviders.Remove("codex");
+        }
+        this.NotifyChanged();
+        _ = this.RefreshSingleProviderAsync("codex");
+        return true;
+    }
+
     public AccountStore.ProviderAccount AddApiKeyAccount(string provider, string? label, string apiKey)
     {
         var acc = this.accounts.UpsertAccount(new AccountStore.ProviderAccount

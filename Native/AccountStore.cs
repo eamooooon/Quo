@@ -450,4 +450,84 @@ public sealed class AccountStore
             },
         }, makeActive: true);
     }
+
+    /// Saves the current `~/.codex/auth.json` credentials into AccountStore without changing the active viewed account.
+    public ProviderAccount? SyncCurrentDiskCodexAccount()
+    {
+        var cliCodex = CodexApiClient.ReadDiskAuth();
+        if (cliCodex == null || string.IsNullOrEmpty(cliCodex.AccessToken))
+        {
+            return null;
+        }
+        var email = NativeHttp.ReadJwtString(cliCodex.IdToken, "email")
+            ?? NativeHttp.ReadJwtString(cliCodex.AccessToken, "email");
+        return this.UpsertAccount(new ProviderAccount
+        {
+            Provider = "codex",
+            Email = email,
+            AccountId = cliCodex.AccountId,
+            CodexAuth = new CodexAuthData
+            {
+                AccessToken = cliCodex.AccessToken,
+                RefreshToken = cliCodex.RefreshToken,
+                IdToken = cliCodex.IdToken,
+                AccountId = cliCodex.AccountId,
+                LastRefresh = cliCodex.LastRefresh,
+            },
+        }, makeActive: false);
+    }
+
+    /// Returns the AccountStore ID matching the account currently signed in at `~/.codex/auth.json`, if any.
+    public string? GetDiskCodexAccountId()
+    {
+        var cliCodex = CodexApiClient.ReadDiskAuth();
+        if (cliCodex == null || string.IsNullOrEmpty(cliCodex.AccessToken))
+        {
+            return null;
+        }
+        var email = NativeHttp.ReadJwtString(cliCodex.IdToken, "email")
+            ?? NativeHttp.ReadJwtString(cliCodex.AccessToken, "email");
+        lock (FileLock)
+        {
+            var codexAccounts = this.data.Accounts
+                .Where(a => string.Equals(a.Provider, "codex", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (!string.IsNullOrEmpty(cliCodex.AccountId))
+            {
+                var byAcc = codexAccounts.FirstOrDefault(a =>
+                    string.Equals(a.AccountId, cliCodex.AccountId, StringComparison.OrdinalIgnoreCase));
+                if (byAcc != null) return byAcc.Id;
+            }
+            if (!string.IsNullOrEmpty(email))
+            {
+                var byEmail = codexAccounts.FirstOrDefault(a =>
+                    string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
+                if (byEmail != null) return byEmail.Id;
+            }
+            return null;
+        }
+    }
+
+    /// Switches `~/.codex/auth.json` to the specified stored Codex account (backing up the current disk tokens first).
+    public bool SwitchCodexCliLogin(string accountId, out string? error)
+    {
+        this.SyncCurrentDiskCodexAccount();
+        ProviderAccount? target;
+        lock (FileLock)
+        {
+            target = this.data.Accounts.FirstOrDefault(a =>
+                a.Id == accountId && string.Equals(a.Provider, "codex", StringComparison.OrdinalIgnoreCase));
+        }
+        if (target?.CodexAuth == null || string.IsNullOrWhiteSpace(target.CodexAuth.AccessToken))
+        {
+            error = "Selected Codex account has no stored credentials.";
+            return false;
+        }
+        if (!CodexApiClient.WriteDiskAuth(target.CodexAuth, out error))
+        {
+            return false;
+        }
+        this.SetActiveAccount("codex", target.Id);
+        return true;
+    }
 }
