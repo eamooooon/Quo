@@ -371,8 +371,27 @@ public static class CardView
     {
         var panel = new StackPanel();
         panel.Children.Add(MenuElements.Text(L("Credits"), Typography.Body, palette.Primary, FontWeights.Medium));
-        var text = MenuElements.Text(model.CreditsText!, Typography.Caption, palette.Primary, FontWeights.SemiBold);
-        text.Margin = new Thickness(0, 6, 0, 0);
+        var raw = model.CreditsText!;
+        var text = new TextBlock
+        {
+            FontFamily = Typography.Family,
+            FontSize = Typography.Caption,
+            Foreground = Palette.Brush(palette.Primary),
+            Margin = new Thickness(0, 6, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        TextOptions.SetTextFormattingMode(text, TextFormattingMode.Display);
+        var sep = raw.IndexOf(' ');
+        if (sep > 0 && sep < raw.Length - 1)
+        {
+            text.Inlines.Add(new System.Windows.Documents.Run(raw[..sep]) { FontWeight = FontWeights.SemiBold });
+            text.Inlines.Add(new System.Windows.Documents.Run(raw[sep..]) { FontWeight = FontWeights.Normal });
+        }
+        else
+        {
+            text.Text = raw;
+            text.FontWeight = FontWeights.SemiBold;
+        }
         panel.Children.Add(text);
         if (model.CreditsHintText != null)
         {

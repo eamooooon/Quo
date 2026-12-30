@@ -184,6 +184,13 @@ public sealed class CodexApiClient
                     secondary = ParseWindow(sw);
                 }
             }
+            // Plans like Prolite only expose a single 7-day weekly limit under primary_window:
+            // normalize it into Secondary so labels, weekly alerts, and tray "Codex · Weekly" bars all match.
+            if (primary != null && secondary == null && primary.WindowMinutes is >= 7200)
+            {
+                secondary = primary;
+                primary = null;
+            }
 
             CreditsSnapshot? credits = null;
             if (root.TryGetProperty("credits", out var cr) && cr.ValueKind == JsonValueKind.Object)

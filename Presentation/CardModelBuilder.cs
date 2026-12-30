@@ -160,11 +160,18 @@ public static class CardModelBuilder
             }
             else
             {
-                Add("primary", L(labels?.Primary ?? input.Entry.SessionLabel), usage.Primary, input.Payload?.Pace?.Primary);
+                var effPrimary = usage.Primary;
+                var effSecondary = usage.Secondary;
+                if (effPrimary != null && effSecondary == null && effPrimary.WindowMinutes is >= 7200)
+                {
+                    effSecondary = effPrimary;
+                    effPrimary = null;
+                }
+                Add("primary", L(labels?.Primary ?? input.Entry.SessionLabel), effPrimary, input.Payload?.Pace?.Primary);
                 var secondaryTitle = L(labels?.Secondary ?? input.Entry.WeeklyLabel);
                 if (!hideAgyClaude || !IsAntigravityClaudeLane(labels?.Secondary, secondaryTitle))
                 {
-                    Add("secondary", secondaryTitle, usage.Secondary, input.Payload?.Pace?.Secondary);
+                    Add("secondary", secondaryTitle, effSecondary, input.Payload?.Pace?.Secondary);
                 }
                 if (labels?.Tertiary != null || input.Entry.SupportsOpus)
                 {

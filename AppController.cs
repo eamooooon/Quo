@@ -577,16 +577,39 @@ public sealed class AppController : IDisposable
         return values.Count > 0 ? values.Max() : -1;
     }
 
+    /// Resolves the payload to render in the system tray: for Codex with multiple accounts,
+    /// always follow the account currently signed in locally (`~/.codex/auth.json`) when cached.
+    private ProviderPayload? TrayPayload(string provider)
+    {
+        if (string.Equals(provider, "codex", StringComparison.OrdinalIgnoreCase))
+        {
+            var diskId = this.Store.DiskCodexAccountId();
+            if (!string.IsNullOrEmpty(diskId)
+                && this.Store.PayloadForAccount("codex", diskId) is { } diskPayload)
+            {
+                return diskPayload;
+            }
+        }
+        return this.Store.Payload(provider);
+    }
+
     private (RateWindow? Top, RateWindow? Bottom) PrimaryAndSecondaryWindows(ProviderCatalogEntry entry)
     {
-        var usage = this.Store.Payload(entry.Provider)?.Usage;
+        var usage = this.TrayPayload(entry.Provider)?.Usage;
         if (usage == null)
         {
             return (null, null);
         }
-        if (usage.Primary != null || usage.Secondary != null)
+        var primary = usage.Primary;
+        var secondary = usage.Secondary;
+        if (primary != null && secondary == null && primary.WindowMinutes is >= 7200)
         {
-            return (usage.Primary, usage.Secondary);
+            secondary = primary;
+            primary = null;
+        }
+        if (primary != null || secondary != null)
+        {
+            return (primary, secondary);
         }
         var extras = usage.ExtraRateWindows?.Where(e => e.Window != null && e.UsageKnown).ToList();
         if (extras is { Count: > 0 })
@@ -657,18 +680,25 @@ public sealed class AppController : IDisposable
         {
             return (true, null, provider, true);
         }
-        var payload = this.Store.Payload(provider);
+        var payload = this.TrayPayload(provider);
         var usage = payload?.Usage;
         var stale = this.Store.IsStale(provider) || (usage == null && this.Store.Error(provider) != null);
+        var primary = usage?.Primary;
+        var secondary = usage?.Secondary;
+        if (primary != null && secondary == null && primary.WindowMinutes is >= 7200)
+        {
+            secondary = primary;
+            primary = null;
+        }
         if (slot == "primary")
         {
             var label = $"{entry.DisplayName} {L(payload?.RateWindowLabels?.Primary ?? entry.SessionLabel)}";
-            return (true, usage?.Primary, label, stale);
+            return (true, primary, label, stale);
         }
         if (slot == "secondary")
         {
             var label = $"{entry.DisplayName} {L(payload?.RateWindowLabels?.Secondary ?? entry.WeeklyLabel)}";
-            return (true, usage?.Secondary, label, stale);
+            return (true, secondary, label, stale);
         }
         if (slot == "extra" && parts.Length == 3)
         {
