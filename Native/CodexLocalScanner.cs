@@ -32,12 +32,14 @@ public sealed class CodexLocalScanner
     };
 
     public sealed record PlanAccountHint(string AccountId, long NotBeforeMs);
+    public sealed record ResetFingerprintHint(string AccountId, long ResetAtSec, long NotBeforeMs);
 
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly PricingCatalog pricing;
     private NativeIndex? index;
     private IReadOnlyList<AccountStore.CodexSwitchPoint> activeTimeline = Array.Empty<AccountStore.CodexSwitchPoint>();
     private IReadOnlyDictionary<string, PlanAccountHint>? activePlanToAccountMap;
+    private IReadOnlyList<ResetFingerprintHint>? activeResetFingerprints;
     private HashSet<string>? activeKnownAccountIds;
 
     public CodexLocalScanner()
@@ -51,13 +53,15 @@ public sealed class CodexLocalScanner
         bool forceRescan = false,
         int historyDays = 30,
         IReadOnlyDictionary<string, PlanAccountHint>? planToAccountMap = null,
-        IReadOnlyCollection<string>? knownAccountIds = null)
+        IReadOnlyCollection<string>? knownAccountIds = null,
+        IReadOnlyList<ResetFingerprintHint>? resetFingerprints = null)
     {
         this.gate.Wait();
         try
         {
             this.activeTimeline = AccountStore.LoadCodexSwitchTimeline();
             this.activePlanToAccountMap = planToAccountMap;
+            this.activeResetFingerprints = resetFingerprints;
             this.activeKnownAccountIds = knownAccountIds is { Count: > 0 }
                 ? new HashSet<string>(knownAccountIds, StringComparer.OrdinalIgnoreCase)
                 : null;
@@ -518,12 +522,28 @@ public sealed class CodexLocalScanner
         }
 
         // Attribute each token_count event to the actual active account at that moment
-        // (supports continuing an existing session after switching Codex accounts):
-        // 1) Quo's persisted account-switch timeline when covering tsMs;
-        // 2) Live `rate_limits.plan_type` when uniquely mapped to a known Codex account;
-        // 3) Fallback to session's `creator_account_id`.
+        // (supports continuing an existing session after switching Codex accounts, even offline between same-tier accounts):
+        // 1) Server-returned `rate_limits.primary/secondary.resets_at` unique fingerprint (±30s tolerance);
+        // 2) Quo's persisted account-switch timeline when covering tsMs;
+        // 3) Live `rate_limits.plan_type` when uniquely mapped to a known Codex account (post-added);
+        // 4) Fallback to session's `creator_account_id`.
         string? eventAccountId = null;
-        if (this.activeTimeline.Count > 0 && tsMs >= this.activeTimeline[0].AtMs)
+        var hasRateLimits = payload.TryGetProperty("rate_limits", out var rlObj) && rlObj.ValueKind == JsonValueKind.Object;
+        var isKnownCreator = !string.IsNullOrEmpty(record.AccountId)
+            && (this.activeKnownAccountIds == null || this.activeKnownAccountIds.Contains(record.AccountId!));
+
+        if (hasRateLimits && isKnownCreator && this.activeResetFingerprints is { Count: > 0 } fpList)
+        {
+            long? primaryReset = rlObj.TryGetProperty("primary", out var pObj) && pObj.ValueKind == JsonValueKind.Object
+                ? GetNullableLong(pObj, "resets_at")
+                : null;
+            long? secondaryReset = rlObj.TryGetProperty("secondary", out var sObj) && sObj.ValueKind == JsonValueKind.Object
+                ? GetNullableLong(sObj, "resets_at")
+                : null;
+            eventAccountId = MatchResetFingerprint(fpList, primaryReset, secondaryReset, tsMs);
+        }
+
+        if (string.IsNullOrEmpty(eventAccountId) && this.activeTimeline.Count > 0 && tsMs >= this.activeTimeline[0].AtMs)
         {
             for (var i = this.activeTimeline.Count - 1; i >= 0; i--)
             {
@@ -536,10 +556,8 @@ public sealed class CodexLocalScanner
         }
         if (string.IsNullOrEmpty(eventAccountId)
             && this.activePlanToAccountMap is { Count: > 0 } planMap
-            && !string.IsNullOrEmpty(record.AccountId)
-            && (this.activeKnownAccountIds == null || this.activeKnownAccountIds.Contains(record.AccountId!))
-            && payload.TryGetProperty("rate_limits", out var rlObj)
-            && rlObj.ValueKind == JsonValueKind.Object)
+            && isKnownCreator
+            && hasRateLimits)
         {
             var rawPlan = GetString(rlObj, "plan_type");
             var normPlan = CodexApiClient.FormatPlanType(rawPlan);
@@ -587,6 +605,60 @@ public sealed class CodexLocalScanner
             hb.CostUSD += cost.Value;
             hb.HasCost = true;
         }
+    }
+
+    private static string? MatchResetFingerprint(
+        IReadOnlyList<ResetFingerprintHint> fingerprints,
+        long? primaryResetSec,
+        long? secondaryResetSec,
+        long tsMs)
+    {
+        string? matched = null;
+        void Check(long? resetSec)
+        {
+            if (!resetSec.HasValue || resetSec.Value <= 0)
+            {
+                return;
+            }
+            foreach (var fp in fingerprints)
+            {
+                if (tsMs < fp.NotBeforeMs)
+                {
+                    continue;
+                }
+                if (Math.Abs(fp.ResetAtSec - resetSec.Value) <= 30)
+                {
+                    if (matched == null)
+                    {
+                        matched = fp.AccountId;
+                    }
+                    else if (!string.Equals(matched, fp.AccountId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Ambiguous match across two accounts; abort.
+                        matched = "";
+                    }
+                }
+            }
+        }
+        Check(secondaryResetSec);
+        Check(primaryResetSec);
+        return string.IsNullOrEmpty(matched) ? null : matched;
+    }
+
+    private static long? GetNullableLong(JsonElement obj, string name)
+    {
+        if (obj.TryGetProperty(name, out var val))
+        {
+            if (val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out var n))
+            {
+                return n;
+            }
+            if (val.ValueKind == JsonValueKind.String && long.TryParse(val.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+            {
+                return parsed;
+            }
+        }
+        return null;
     }
 
     private static (string Day, string? AccountId) SplitBucketKey(string key)

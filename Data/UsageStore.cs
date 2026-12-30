@@ -815,8 +815,11 @@ public sealed class UsageStore
             // Phase 1 & 2 native C# paths: scan Codex & Antigravity locally in-process (zero CLI overhead).
             if (providers.Any(entry => entry.Provider == "codex"))
             {
-                var (planMap, knownIds) = this.BuildCodexPlanAttributionContext();
-                var nativeCodex = await Task.Run(() => this.codexScanner.Scan(planToAccountMap: planMap, knownAccountIds: knownIds));
+                var (planMap, knownIds, resetFps) = this.BuildCodexPlanAttributionContext();
+                var nativeCodex = await Task.Run(() => this.codexScanner.Scan(
+                    planToAccountMap: planMap,
+                    knownAccountIds: knownIds,
+                    resetFingerprints: resetFps));
                 this.Costs["codex"] = nativeCodex.Cost;
                 var state = this.HistoryFor("codex");
                 state.History = nativeCodex.History;
@@ -1070,11 +1073,12 @@ public sealed class UsageStore
         return state.Task ??= this.FetchLocalUsageAsync(provider, state, force);
     }
 
-    /// Builds a unique `NormalizedPlan -> (AccountId, NotBeforeMs)` map across stored Codex accounts so events inside
-    /// a cross-account session can be accurately attributed via `rate_limits.plan_type` without touching unrelated old accounts.
-    private (Dictionary<string, CodexLocalScanner.PlanAccountHint> PlanMap, List<string> KnownAccountIds) BuildCodexPlanAttributionContext()
+    /// Builds unique `NormalizedPlan` and `ResetsAt` fingerprint maps across stored Codex accounts so events inside
+    /// a cross-account session can be accurately attributed even offline between same-tier accounts.
+    private (Dictionary<string, CodexLocalScanner.PlanAccountHint> PlanMap, List<string> KnownAccountIds, List<CodexLocalScanner.ResetFingerprintHint> ResetFingerprints) BuildCodexPlanAttributionContext()
     {
         var byPlan = new Dictionary<string, List<CodexLocalScanner.PlanAccountHint>>(StringComparer.OrdinalIgnoreCase);
+        var rawResets = new List<CodexLocalScanner.ResetFingerprintHint>();
         var knownIds = new List<string>();
         foreach (var acc in this.accounts.GetAccounts("codex"))
         {
@@ -1084,14 +1088,24 @@ public sealed class UsageStore
             }
             knownIds.Add(acc.AccountId!);
             var payload = this.PayloadForAccount("codex", acc.Id);
+            // Allow matching only from the day this account was added (minus 12h margin for pre-import usage on the same day).
+            var notBeforeMs = acc.AddedAt.AddHours(-12).ToUnixTimeMilliseconds();
+
+            if (payload?.Usage?.Primary?.ResetsAt is { } pReset)
+            {
+                rawResets.Add(new CodexLocalScanner.ResetFingerprintHint(acc.AccountId!, pReset.ToUnixTimeSeconds(), notBeforeMs));
+            }
+            if (payload?.Usage?.Secondary?.ResetsAt is { } sReset)
+            {
+                rawResets.Add(new CodexLocalScanner.ResetFingerprintHint(acc.AccountId!, sReset.ToUnixTimeSeconds(), notBeforeMs));
+            }
+
             var rawPlan = payload?.Usage?.LoginMethod ?? payload?.Usage?.Identity?.LoginMethod;
             var norm = CodexApiClient.FormatPlanType(rawPlan);
             if (string.IsNullOrEmpty(norm))
             {
                 continue;
             }
-            // Allow matching only from the day this account was added (minus 12h margin for pre-import usage on the same day).
-            var notBeforeMs = acc.AddedAt.AddHours(-12).ToUnixTimeMilliseconds();
             if (!byPlan.TryGetValue(norm, out var list))
             {
                 byPlan[norm] = list = new List<CodexLocalScanner.PlanAccountHint>();
@@ -1101,6 +1115,14 @@ public sealed class UsageStore
                 list.Add(new CodexLocalScanner.PlanAccountHint(acc.AccountId!, notBeforeMs));
             }
         }
+
+        // Keep only reset timestamps that do not collide (within 120s) with another Codex account.
+        var uniqueResets = rawResets
+            .Where(fp => !rawResets.Any(other =>
+                !string.Equals(other.AccountId, fp.AccountId, StringComparison.OrdinalIgnoreCase)
+                && Math.Abs(other.ResetAtSec - fp.ResetAtSec) <= 120))
+            .ToList();
+
         var unique = new Dictionary<string, CodexLocalScanner.PlanAccountHint>(StringComparer.OrdinalIgnoreCase);
         foreach (var (plan, hints) in byPlan)
         {
@@ -1109,7 +1131,7 @@ public sealed class UsageStore
                 unique[plan] = hints[0];
             }
         }
-        return (unique, knownIds);
+        return (unique, knownIds, uniqueResets);
     }
 
     private async Task<LocalUsageSnapshot?> FetchLocalUsageAsync(string provider, HistoryState state, bool force)
@@ -1118,8 +1140,11 @@ public sealed class UsageStore
         {
             if (provider == "codex")
             {
-                var (planMap, knownIds) = this.BuildCodexPlanAttributionContext();
-                var nativeCodex = await Task.Run(() => this.codexScanner.Scan(planToAccountMap: planMap, knownAccountIds: knownIds));
+                var (planMap, knownIds, resetFps) = this.BuildCodexPlanAttributionContext();
+                var nativeCodex = await Task.Run(() => this.codexScanner.Scan(
+                    planToAccountMap: planMap,
+                    knownAccountIds: knownIds,
+                    resetFingerprints: resetFps));
                 this.Costs["codex"] = nativeCodex.Cost;
                 state.History = nativeCodex.History;
                 state.LoadedAt = DateTimeOffset.Now;
