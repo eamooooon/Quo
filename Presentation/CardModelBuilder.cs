@@ -872,6 +872,10 @@ public static class CardModelBuilder
         {
             return;
         }
+        if (input.Settings.CodexUsageScope == CodexHistoryScope.All)
+        {
+            return;
+        }
         var (resetAt, currentUsedPct) = ResolveWeeklyWindow(input.Entry.Provider, input.Payload?.Usage);
         if (!resetAt.HasValue)
         {
