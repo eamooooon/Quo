@@ -35,6 +35,150 @@ public sealed class CodexApiClient
         public DateTimeOffset? LastRefresh { get; set; }
     }
 
+    /// Checks whether the official Codex desktop app is currently running.
+    public static bool IsCodexDesktopRunning()
+    {
+        foreach (var proc in Process.GetProcessesByName("codex"))
+        {
+            try
+            {
+                var path = proc.MainModule?.FileName;
+                if (!string.IsNullOrEmpty(path) && path.Contains("OpenAI.Codex", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                proc.Dispose();
+            }
+        }
+        return false;
+    }
+
+    /// Restarts the official Codex desktop app if it is currently running so the new `~/.codex/auth.json` takes effect immediately.
+    public static async Task RestartCodexDesktopIfRunningAsync()
+    {
+        var targets = new List<Process>();
+        string? fallbackExe = null;
+        string? detectedPfn = null;
+        foreach (var proc in Process.GetProcessesByName("codex"))
+        {
+            try
+            {
+                var path = proc.MainModule?.FileName;
+                if (!string.IsNullOrEmpty(path) && path.Contains("OpenAI.Codex", StringComparison.OrdinalIgnoreCase))
+                {
+                    targets.Add(proc);
+                    fallbackExe ??= path;
+                    if (detectedPfn == null)
+                    {
+                        // Extract MSIX PackageFamilyName from ...\WindowsApps\OpenAI.Codex_26.x_x64__2p2nqsd0c76g0\...
+                        var idx = path.IndexOf("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase);
+                        if (idx >= 0)
+                        {
+                            var rest = path[idx..];
+                            var sep = rest.IndexOf(Path.DirectorySeparatorChar);
+                            var pkgFull = sep > 0 ? rest[..sep] : rest;
+                            var pubIdx = pkgFull.LastIndexOf("__", StringComparison.Ordinal);
+                            if (pubIdx > 0)
+                            {
+                                detectedPfn = "OpenAI.Codex_" + pkgFull[(pubIdx + 2)..];
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            catch
+            {
+            }
+            proc.Dispose();
+        }
+
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var proc in targets)
+        {
+            try
+            {
+                proc.CloseMainWindow();
+            }
+            catch
+            {
+            }
+        }
+
+        await Task.Delay(900);
+
+        foreach (var proc in targets)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                proc.Dispose();
+            }
+        }
+
+        await Task.Delay(350);
+
+        var pfn = detectedPfn ?? "OpenAI.Codex_2p2nqsd0c76g0";
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"shell:AppsFolder\\{pfn}!App")
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch
+        {
+            if (!string.IsNullOrEmpty(fallbackExe) && File.Exists(fallbackExe))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(fallbackExe) { UseShellExecute = true });
+                }
+                catch
+                {
+                }
+            }
+        }
+    }
+
+    public static string? FormatPlanType(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "prolite" or "pro_lite" or "pro-lite" or "pro100" or "pro_100" or "pro-100" => "Pro 100",
+            "pro" or "pro200" or "pro_200" or "pro-200" => "Pro 200",
+            "pro500" or "pro_500" or "pro-500" or "promax" or "pro_max" or "pro-max" => "Pro 500",
+            "plus" => "Plus",
+            "team" => "Team",
+            "enterprise" => "Enterprise",
+            "free" => "Free",
+            _ => raw.Trim(),
+        };
+    }
+
     public static CodexAuth? ReadDiskAuth() => LoadAuth();
 
     /// Atomically writes an account's OAuth tokens into `~/.codex/auth.json`, preserving unrelated keys (e.g. OPENAI_API_KEY).
@@ -167,7 +311,7 @@ public sealed class CodexApiClient
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
 
-            var planType = NativeHttp.ReadString(root, "plan_type");
+            var planType = FormatPlanType(NativeHttp.ReadString(root, "plan_type"));
             var email = NativeHttp.ReadJwtString(auth.IdToken, "email")
                 ?? NativeHttp.ReadJwtString(auth.AccessToken, "email");
 

@@ -654,7 +654,7 @@ public sealed class UsageStore
 
     public string? DiskCodexAccountId() => this.accounts.GetDiskCodexAccountId();
 
-    public bool SwitchCodexCliLogin(string accountId, out string? error)
+    public bool SwitchCodexCliLogin(string accountId, out string? error, bool restartDesktopApp = true)
     {
         if (!this.accounts.SwitchCodexCliLogin(accountId, out error))
         {
@@ -668,6 +668,10 @@ public sealed class UsageStore
         }
         this.NotifyChanged();
         _ = this.RefreshSingleProviderAsync("codex");
+        if (restartDesktopApp)
+        {
+            _ = CodexApiClient.RestartCodexDesktopIfRunningAsync();
+        }
         return true;
     }
 

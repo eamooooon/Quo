@@ -2354,23 +2354,16 @@ public sealed class SettingsWindow : Window
         {
             var isDiskCodex = entry.Provider == "codex"
                 && string.Equals(store.DiskCodexAccountId(), targetId, StringComparison.OrdinalIgnoreCase);
-            if (entry.Provider == "codex" && !isDiskCodex && acc.CodexAuth != null)
+            if (entry.Provider == "codex")
             {
-                var cliSwitchBtn = this.PillActionButton(L("windows_account_cli_switch"), null, () =>
+                if (!isDiskCodex && acc.CodexAuth != null)
                 {
-                    if (store.SwitchCodexCliLogin(targetId, out var err))
-                    {
-                        this.ShowPane();
-                    }
-                    else if (!string.IsNullOrEmpty(err))
-                    {
-                        MessageBox.Show(this, L("windows_account_cli_switch_failed", err), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
-                    }
-                }, accent: false, ghost: false);
-                cliSwitchBtn.Margin = new Thickness(0, 0, 4, 0);
-                controls.Children.Add(cliSwitchBtn);
+                    var cliSwitchBtn = this.BuildCodexSwitchConfirmButton(entry, acc, targetId);
+                    cliSwitchBtn.Margin = new Thickness(0, 0, 4, 0);
+                    controls.Children.Add(cliSwitchBtn);
+                }
             }
-            if (!isActive)
+            else if (!isActive)
             {
                 var switchBtn = this.PillActionButton(L("windows_account_switch"), null, () =>
                 {
@@ -2426,7 +2419,10 @@ public sealed class SettingsWindow : Window
             leftHeader.Children.Add(grip);
         }
         leftHeader.Children.Add(MenuElements.Text(acc.DisplayName, Typography.Subheadline + 0.5, this.palette.Primary, FontWeights.SemiBold));
-        if (isActive)
+        var showCurrentBadge = entry.Provider == "codex"
+            ? string.Equals(store.DiskCodexAccountId(), acc.Id, StringComparison.OrdinalIgnoreCase)
+            : isActive;
+        if (showCurrentBadge)
         {
             var badgeBg = Color.FromArgb(0x24, this.palette.Accent.R, this.palette.Accent.G, this.palette.Accent.B);
             leftHeader.Children.Add(new Border
@@ -2437,21 +2433,6 @@ public sealed class SettingsWindow : Window
                 Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = MenuElements.Text(L("windows_account_current"), Typography.Caption - 1, this.palette.AccentText, FontWeights.Medium),
-            });
-        }
-        if (entry.Provider == "codex"
-            && string.Equals(store.DiskCodexAccountId(), acc.Id, StringComparison.OrdinalIgnoreCase))
-        {
-            leftHeader.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(4),
-                Background = Palette.Brush(this.palette.Fill),
-                BorderBrush = Palette.Brush(this.palette.CardBorder),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(6, 0, 6, 0),
-                Margin = new Thickness(6, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = MenuElements.Text(L("windows_account_cli_active"), Typography.Caption - 1, this.palette.Secondary),
             });
         }
         if (!string.IsNullOrWhiteSpace(cardModel?.PlanText))
@@ -2618,6 +2599,143 @@ public sealed class SettingsWindow : Window
         }
 
         return host;
+    }
+
+    private FrameworkElement BuildCodexSwitchConfirmButton(
+        ProviderCatalogEntry entry,
+        CodexBar.Windows.Native.AccountStore.ProviderAccount acc,
+        string targetId)
+    {
+        var store = this.controller.Store;
+        var bgNormal = this.palette.IsDark
+            ? Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x0B, 0x00, 0x00, 0x00);
+        var bgHover = this.palette.NavHoverBackground;
+        var popupBg = this.palette.IsDark
+            ? Color.FromRgb(0x26, 0x26, 0x28)
+            : Color.FromRgb(0xFC, 0xFC, 0xFD);
+
+        var label = MenuElements.Text(L("windows_account_cli_switch"), Typography.Caption, this.palette.Secondary);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        var trigger = new Border
+        {
+            Height = 26,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 0, 10, 0),
+            Background = Palette.Brush(bgNormal),
+            Child = label,
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var confirmPopup = new Popup
+        {
+            PlacementTarget = trigger,
+            Placement = PlacementMode.Bottom,
+            HorizontalOffset = -100,
+            VerticalOffset = 4,
+            StaysOpen = false,
+            AllowsTransparency = true,
+            PopupAnimation = PopupAnimation.Fade,
+        };
+
+        var popStack = new StackPanel { Width = 204 };
+        popStack.Children.Add(MenuElements.Text(
+            L("windows_account_cli_confirm_title", acc.ShortLabel),
+            Typography.Footnote,
+            this.palette.Primary,
+            FontWeights.Medium,
+            wrapping: TextWrapping.Wrap));
+        var hint = MenuElements.Text(
+            L("windows_account_cli_confirm_restart"),
+            Typography.Caption - 1,
+            this.palette.Secondary,
+            wrapping: TextWrapping.Wrap);
+        hint.Margin = new Thickness(0, 3, 0, 0);
+        popStack.Children.Add(hint);
+
+        var btnRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0),
+        };
+        var cancelBtn = FormBuilder.BuildPillButton(this.palette, L("windows_account_cancel"), null, () =>
+        {
+            confirmPopup.IsOpen = false;
+        }, ghost: true);
+        cancelBtn.Margin = new Thickness(0, 0, 6, 0);
+        var okBtn = FormBuilder.BuildPillButton(this.palette, L("windows_account_cli_confirm_ok"), null, () =>
+        {
+            confirmPopup.IsOpen = false;
+            if (store.SwitchCodexCliLogin(targetId, out var err, restartDesktopApp: true))
+            {
+                this.ShowPane();
+            }
+            else if (!string.IsNullOrEmpty(err))
+            {
+                MessageBox.Show(this, L("windows_account_cli_switch_failed", err), entry.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }, accent: true);
+        btnRow.Children.Add(cancelBtn);
+        btnRow.Children.Add(okBtn);
+        popStack.Children.Add(btnRow);
+
+        confirmPopup.Child = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = Palette.Brush(popupBg),
+            BorderBrush = Palette.Brush(this.palette.CardBorder),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(12, 4, 12, 14),
+            Child = popStack,
+            Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 12,
+                ShadowDepth = 3,
+                Opacity = this.palette.IsDark ? 0.36 : 0.12,
+            },
+        };
+
+        var pressedWhileClosed = false;
+        trigger.MouseEnter += (_, _) =>
+        {
+            trigger.Background = Palette.Brush(bgHover);
+            label.Foreground = Palette.Brush(this.palette.Primary);
+        };
+        trigger.MouseLeave += (_, _) =>
+        {
+            pressedWhileClosed = false;
+            trigger.Background = Palette.Brush(bgNormal);
+            label.Foreground = Palette.Brush(this.palette.Secondary);
+        };
+        trigger.PreviewMouseLeftButtonDown += (_, args) =>
+        {
+            if (!confirmPopup.IsOpen)
+            {
+                pressedWhileClosed = true;
+                args.Handled = true;
+            }
+            else
+            {
+                pressedWhileClosed = false;
+                confirmPopup.IsOpen = false;
+                args.Handled = true;
+            }
+        };
+        trigger.PreviewMouseLeftButtonUp += (_, args) =>
+        {
+            if (pressedWhileClosed)
+            {
+                pressedWhileClosed = false;
+                args.Handled = true;
+                confirmPopup.IsOpen = true;
+            }
+        };
+
+        return trigger;
     }
 
     private void AccountsSection(FormBuilder form, ProviderCatalogEntry entry)

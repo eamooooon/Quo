@@ -598,8 +598,15 @@ public sealed class MenuWindow : Window
             ? Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)
             : Color.FromArgb(0x1A, 0x00, 0x00, 0x00);
 
-        var container = new StackPanel { Margin = new Thickness(10, 8, 10, 2) };
+        var outerRow = new Grid { Margin = new Thickness(10, 8, 10, 2) };
+        outerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (provider == "codex" && !string.IsNullOrEmpty(activeId))
+        {
+            outerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        }
+
         var diskCodexId = provider == "codex" ? this.controller.Store.DiskCodexAccountId() : null;
+        var activeAcc = accounts.FirstOrDefault(a => a.Id == activeId);
 
         var grid = new UniformGrid { Rows = 1, Columns = accounts.Count };
         foreach (var account in accounts)
@@ -629,7 +636,7 @@ public sealed class MenuWindow : Window
             }
             if (isDiskLogin)
             {
-                tipParts.Add(L("windows_account_cli_active"));
+                tipParts.Add(L("windows_account_current"));
             }
 
             var segment = new Border
@@ -660,48 +667,124 @@ public sealed class MenuWindow : Window
             grid.Children.Add(segment);
         }
 
-        container.Children.Add(new Border
+        var trackBg = palette.IsDark
+            ? Color.FromArgb(0x26, 0x00, 0x00, 0x00)
+            : Color.FromArgb(0x0A, 0x00, 0x00, 0x00);
+        var switcherPill = new Border
         {
             CornerRadius = new CornerRadius(7),
-            Background = Palette.Brush(palette.IsDark
-                ? Color.FromArgb(0x26, 0x00, 0x00, 0x00)
-                : Color.FromArgb(0x0A, 0x00, 0x00, 0x00)),
+            Background = Palette.Brush(trackBg),
             BorderBrush = Palette.Brush(palette.CardBorder),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(2),
             Child = grid,
-        });
+        };
+        outerRow.Children.Add(switcherPill);
 
         if (provider == "codex" && !string.IsNullOrEmpty(activeId))
         {
             var isCurrentDisk = diskCodexId != null && string.Equals(diskCodexId, activeId, StringComparison.OrdinalIgnoreCase);
-            var statusBar = new DockPanel
+            var btnText = MenuElements.Text(
+                isCurrentDisk ? L("windows_account_cli_active") : L("windows_account_cli_switch_short"),
+                Typography.Caption - 1,
+                isCurrentDisk ? palette.Tertiary : palette.Primary);
+            btnText.VerticalAlignment = VerticalAlignment.Center;
+            btnText.HorizontalAlignment = HorizontalAlignment.Center;
+
+            var actionBg = isCurrentDisk ? trackBg : selectedBg;
+            var actionBtn = new Border
             {
-                Margin = new Thickness(10, 6, 10, 0),
-                LastChildFill = true,
+                Height = 30,
+                MinWidth = 48,
+                Margin = new Thickness(6, 0, 0, 0),
+                Padding = new Thickness(10, 0, 10, 0),
+                CornerRadius = new CornerRadius(7),
+                Background = Palette.Brush(actionBg),
+                BorderBrush = Palette.Brush(isCurrentDisk ? palette.CardBorder : selectedBorder),
+                BorderThickness = new Thickness(1),
+                Child = btnText,
+                Cursor = isCurrentDisk ? Cursors.Arrow : Cursors.Hand,
+                Opacity = isCurrentDisk ? 0.65 : 1.0,
+                VerticalAlignment = VerticalAlignment.Center,
             };
+
             if (!isCurrentDisk)
             {
-                var switchText = MenuElements.Text(L("windows_account_cli_switch"), Typography.Caption - 1, palette.Primary);
-                switchText.VerticalAlignment = VerticalAlignment.Center;
-                var switchPill = new Border
+                var popupBg = palette.IsDark
+                    ? Color.FromRgb(0x26, 0x26, 0x28)
+                    : Color.FromRgb(0xFC, 0xFC, 0xFD);
+                var confirmPopup = new Popup
                 {
-                    Height = 22,
-                    Padding = new Thickness(9, 0, 9, 0),
-                    CornerRadius = new CornerRadius(5),
-                    Background = Palette.Brush(selectedBg),
-                    BorderBrush = Palette.Brush(selectedBorder),
-                    BorderThickness = new Thickness(1),
-                    Child = switchText,
-                    Cursor = Cursors.Hand,
+                    PlacementTarget = actionBtn,
+                    Placement = PlacementMode.Bottom,
+                    HorizontalOffset = -132,
+                    VerticalOffset = 4,
+                    StaysOpen = false,
+                    AllowsTransparency = true,
+                    PopupAnimation = PopupAnimation.Fade,
                 };
-                switchPill.MouseEnter += (_, _) => switchPill.Background = Palette.Brush(palette.NavHoverBackground);
-                switchPill.MouseLeave += (_, _) => switchPill.Background = Palette.Brush(selectedBg);
-                var switchTargetId = activeId;
-                switchPill.MouseLeftButtonUp += (_, args) =>
+
+                var popStack = new StackPanel { Width = 196 };
+                var titleLine = MenuElements.Text(
+                    L("windows_account_cli_confirm_title", activeAcc?.ShortLabel ?? ""),
+                    Typography.Footnote,
+                    palette.Primary,
+                    FontWeights.Medium,
+                    wrapping: TextWrapping.Wrap);
+                popStack.Children.Add(titleLine);
+
+                var restartHint = MenuElements.Text(
+                    L("windows_account_cli_confirm_restart"),
+                    Typography.Caption - 1,
+                    palette.Secondary,
+                    wrapping: TextWrapping.Wrap);
+                restartHint.Margin = new Thickness(0, 3, 0, 0);
+                popStack.Children.Add(restartHint);
+
+                var btnRow = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Margin = new Thickness(0, 10, 0, 0),
+                };
+
+                var cancelBtn = new Border
+                {
+                    Height = 24,
+                    Padding = new Thickness(10, 0, 10, 0),
+                    CornerRadius = new CornerRadius(5),
+                    Background = Brushes.Transparent,
+                    BorderBrush = Palette.Brush(palette.CardBorder),
+                    BorderThickness = new Thickness(1),
+                    Cursor = Cursors.Hand,
+                    Margin = new Thickness(0, 0, 6, 0),
+                    Child = MenuElements.Text(L("windows_account_cancel"), Typography.Caption - 1, palette.Secondary),
+                };
+                ((TextBlock)cancelBtn.Child).VerticalAlignment = VerticalAlignment.Center;
+                cancelBtn.MouseEnter += (_, _) => cancelBtn.Background = Palette.Brush(palette.NavHoverBackground);
+                cancelBtn.MouseLeave += (_, _) => cancelBtn.Background = Brushes.Transparent;
+                cancelBtn.MouseLeftButtonUp += (_, args) =>
                 {
                     args.Handled = true;
-                    if (this.controller.Store.SwitchCodexCliLogin(switchTargetId, out var err))
+                    confirmPopup.IsOpen = false;
+                };
+
+                var okBtn = new Border
+                {
+                    Height = 24,
+                    Padding = new Thickness(11, 0, 11, 0),
+                    CornerRadius = new CornerRadius(5),
+                    Background = Palette.Brush(palette.Accent),
+                    Cursor = Cursors.Hand,
+                    Child = MenuElements.Text(L("windows_account_cli_confirm_ok"), Typography.Caption - 1, Colors.White, FontWeights.Medium),
+                };
+                ((TextBlock)okBtn.Child).VerticalAlignment = VerticalAlignment.Center;
+                var switchTargetId = activeId;
+                okBtn.MouseLeftButtonUp += (_, args) =>
+                {
+                    args.Handled = true;
+                    confirmPopup.IsOpen = false;
+                    if (this.controller.Store.SwitchCodexCliLogin(switchTargetId, out var err, restartDesktopApp: true))
                     {
                         this.RebuildIfVisible(animate: false);
                     }
@@ -710,19 +793,66 @@ public sealed class MenuWindow : Window
                         MessageBox.Show(L("windows_account_cli_switch_failed", err), "Codex", MessageBoxButton.OK, MessageBoxImage.Warning);
                     }
                 };
-                DockPanel.SetDock(switchPill, Dock.Right);
-                statusBar.Children.Add(switchPill);
+
+                btnRow.Children.Add(cancelBtn);
+                btnRow.Children.Add(okBtn);
+                popStack.Children.Add(btnRow);
+
+                confirmPopup.Child = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Background = Palette.Brush(popupBg),
+                    BorderBrush = Palette.Brush(palette.CardBorder),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(12, 10, 12, 10),
+                    Margin = new Thickness(12, 4, 12, 14),
+                    Child = popStack,
+                    Effect = new System.Windows.Media.Effects.DropShadowEffect
+                    {
+                        Color = Colors.Black,
+                        BlurRadius = 12,
+                        ShadowDepth = 3,
+                        Opacity = palette.IsDark ? 0.36 : 0.12,
+                    },
+                };
+
+                var pressedWhileClosed = false;
+                actionBtn.MouseEnter += (_, _) => actionBtn.Background = Palette.Brush(palette.NavHoverBackground);
+                actionBtn.MouseLeave += (_, _) =>
+                {
+                    pressedWhileClosed = false;
+                    actionBtn.Background = Palette.Brush(actionBg);
+                };
+                actionBtn.PreviewMouseLeftButtonDown += (_, args) =>
+                {
+                    if (!confirmPopup.IsOpen)
+                    {
+                        pressedWhileClosed = true;
+                        args.Handled = true;
+                    }
+                    else
+                    {
+                        pressedWhileClosed = false;
+                        confirmPopup.IsOpen = false;
+                        args.Handled = true;
+                    }
+                };
+                actionBtn.PreviewMouseLeftButtonUp += (_, args) =>
+                {
+                    if (pressedWhileClosed)
+                    {
+                        pressedWhileClosed = false;
+                        args.Handled = true;
+                        confirmPopup.IsOpen = true;
+                    }
+                };
             }
-            var statusLabel = MenuElements.Text(
-                isCurrentDisk ? L("windows_account_cli_active") : L("windows_account_cli_viewing_only"),
-                Typography.Caption - 1,
-                palette.Tertiary);
-            statusLabel.VerticalAlignment = VerticalAlignment.Center;
-            statusBar.Children.Add(statusLabel);
-            container.Children.Add(statusBar);
+
+            Grid.SetColumn(actionBtn, 1);
+            outerRow.Children.Add(actionBtn);
         }
 
-        return container;
+        return outerRow;
     }
 
     private void AddSwitcher(Palette palette, IReadOnlyList<ProviderCatalogEntry> enabled, string selectedKey, bool animatePill)

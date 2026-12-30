@@ -627,7 +627,9 @@ public static class CardModelBuilder
     {
         "free" => "Free",
         "plus" => "Plus",
-        "pro" => "Pro",
+        "prolite" or "pro_lite" or "pro-lite" or "pro100" or "pro_100" or "pro-100" => "Pro 100",
+        "pro" or "pro200" or "pro_200" or "pro-200" => "Pro 200",
+        "pro500" or "pro_500" or "pro-500" or "promax" or "pro_max" or "pro-max" => "Pro 500",
         "team" => "Team",
         "business" => "Business",
         "enterprise" => "Enterprise",
