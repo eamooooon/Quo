@@ -241,6 +241,8 @@ internal static class WindowsStrings
         ["windows_account_cli_switch_failed"] = ("Failed to switch local Codex login: %@", "切换 Codex 本机登录失败：%@", "切換 Codex 本機登入失敗：%@"),
         ["windows_copy_login_link"] = ("Copy link", "复制链接", "複製連結"),
         ["windows_copied"] = ("Copied", "已复制", "已複製"),
+        ["windows_nav_group_monitor"] = ("Monitor", "监控", "監控"),
+        ["windows_nav_group_preferences"] = ("Preferences", "偏好", "偏好"),
         ["windows_account_key_required"] = ("Please enter an API Key first.", "请先输入 API Key。", "請先輸入 API 金鑰。"),
         ["windows_account_cookie_required"] = ("Please enter a Cookie header first.", "请先输入 Cookie。", "請先輸入 Cookie。"),
         ["windows_tab_reset_watch"] = ("Reset Watch", "重置情报", "重置情報"),

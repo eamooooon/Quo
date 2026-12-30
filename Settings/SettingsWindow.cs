@@ -21,7 +21,7 @@ namespace CodexBar.Windows.Settings;
 /// enabled providers pinned below, and collapsed mainstream/all providers on demand.
 public sealed class SettingsWindow : Window
 {
-    private const double SidebarWidth = 256;
+    private const double SidebarWidth = 248;
 
     /// Curated mainstream providers that work well on Windows (shown when expanding "Add providers").
     private static readonly string[] MainstreamOrder =
@@ -39,6 +39,9 @@ public sealed class SettingsWindow : Window
 
     private readonly AppController controller;
     private readonly StackPanel sidebarRows = new();
+    private readonly Border sidebarFooterHost = new();
+    private readonly Border sidebarCard = new();
+    private readonly Border detailHost = new();
     private readonly ScrollViewer detail = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
     private readonly TextBox search = new();
     private readonly FrameworkElement searchField;
@@ -60,8 +63,8 @@ public sealed class SettingsWindow : Window
     {
         this.controller = controller;
         this.Title = $"Quo {L("Settings...").TrimEnd('.', '…')}";
-        this.Width = 920;
-        this.Height = 640;
+        this.Width = 940;
+        this.Height = 656;
         this.MinWidth = 820;
         this.MinHeight = 540;
         this.WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -77,35 +80,75 @@ public sealed class SettingsWindow : Window
         {
         }
 
+        // Borderless immersive chrome: eliminates the redundant legacy Windows title bar while keeping native snap/resize/Mica.
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this, new System.Windows.Shell.WindowChrome
+        {
+            CaptionHeight = 42,
+            ResizeBorderThickness = new Thickness(6),
+            GlassFrameThickness = new Thickness(-1),
+            CornerRadius = new CornerRadius(0),
+            UseAeroCaptionButtons = false,
+        });
+
         this.searchField = this.SearchField();
 
         var root = new Grid();
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SidebarWidth) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SidebarWidth + 14) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var sidebar = new ScrollViewer
+        // Floating rounded sidebar dock (Linear / Raycast style)
+        var sidebarDock = new DockPanel { LastChildFill = true };
+
+        var brandHeader = this.BuildSidebarBrandHeader();
+        DockPanel.SetDock(brandHeader, Dock.Top);
+        sidebarDock.Children.Add(brandHeader);
+
+        DockPanel.SetDock(this.sidebarFooterHost, Dock.Bottom);
+        sidebarDock.Children.Add(this.sidebarFooterHost);
+
+        var sidebarScroll = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = this.sidebarRows,
             Focusable = false,
-            Padding = new Thickness(0, 8, 0, 12),
+            Padding = new Thickness(0, 2, 0, 8),
             Background = Brushes.Transparent,
         };
-        root.Children.Add(sidebar);
+        System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(sidebarScroll, true);
+        System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(this.sidebarFooterHost, true);
+        sidebarDock.Children.Add(sidebarScroll);
 
-        var detailHost = new Border
-        {
-            BorderBrush = Palette.Brush(this.palette.CardDivider),
-            BorderThickness = new Thickness(1, 0, 0, 0),
-            Background = Palette.Brush(this.palette.IsDark
-                ? Color.FromArgb(0x28, 0x18, 0x18, 0x18)
-                : Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)),
-            Child = this.detail,
-        };
-        Grid.SetColumn(detailHost, 1);
-        root.Children.Add(detailHost);
+        this.sidebarCard.CornerRadius = new CornerRadius(12);
+        this.sidebarCard.Margin = new Thickness(10, 10, 4, 10);
+        this.sidebarCard.BorderThickness = new Thickness(1);
+        this.sidebarCard.Child = sidebarDock;
+        root.Children.Add(this.sidebarCard);
+
+        // Right detail canvas with minimal top-right window controls
+        var detailGrid = new Grid();
+        detailGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) });
+        detailGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var captionBar = this.BuildWindowControlsBar();
+        detailGrid.Children.Add(captionBar);
+
+        Grid.SetRow(this.detail, 1);
+        this.detail.Margin = new Thickness(0, -14, 0, 0);
+        detailGrid.Children.Add(this.detail);
+
+        this.detailHost.Background = Brushes.Transparent;
+        this.detailHost.Child = detailGrid;
+        Grid.SetColumn(this.detailHost, 1);
+        root.Children.Add(this.detailHost);
         this.Content = root;
 
+        this.StateChanged += (_, _) =>
+        {
+            // Keep content cleanly inset when maximized so borderless window chrome doesn't clip at screen edges.
+            root.Margin = this.WindowState == WindowState.Maximized
+                ? new Thickness(7)
+                : new Thickness(0);
+        };
         this.SourceInitialized += (_, _) => WindowEffects.ApplyMica(this, this.palette.IsDark);
         this.KeyDown += (_, args) =>
         {
@@ -118,16 +161,128 @@ public sealed class SettingsWindow : Window
         this.ShowPane();
     }
 
-    private IEnumerable<Pane> AppPanes() => new[]
+    private FrameworkElement BuildSidebarBrandHeader()
     {
-        new Pane("general", L("tab_general"), "\uE713"),
+        var row = new DockPanel
+        {
+            Margin = new Thickness(14, 12, 12, 10),
+            LastChildFill = true,
+        };
+        var left = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        try
+        {
+            var logo = new Image
+            {
+                Source = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/Quo.png")),
+                Width = 22,
+                Height = 22,
+                Margin = new Thickness(0, 0, 9, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            RenderOptions.SetBitmapScalingMode(logo, BitmapScalingMode.HighQuality);
+            left.Children.Add(logo);
+        }
+        catch (IOException)
+        {
+        }
+        left.Children.Add(MenuElements.Text("Quo", 15, this.palette.Primary, FontWeights.SemiBold));
+        var verBadge = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            Background = Palette.Brush(this.palette.Fill),
+            Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = MenuElements.Text($"v{AppController.Version}", Typography.Caption - 1, this.palette.Tertiary),
+        };
+        left.Children.Add(verBadge);
+        row.Children.Add(left);
+        return row;
+    }
+
+    private FrameworkElement BuildWindowControlsBar()
+    {
+        var bar = new DockPanel
+        {
+            Background = Brushes.Transparent,
+            LastChildFill = false,
+            Margin = new Thickness(0, 6, 10, 0),
+        };
+
+        var controls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+
+        FrameworkElement CaptionBtn(string glyph, string tooltip, Action onClick, bool isClose = false)
+        {
+            var icon = new TextBlock
+            {
+                Text = glyph,
+                FontFamily = Typography.Symbols,
+                FontSize = 10,
+                Foreground = Palette.Brush(this.palette.Secondary),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var btn = new Border
+            {
+                Width = 30,
+                Height = 28,
+                CornerRadius = new CornerRadius(7),
+                Margin = new Thickness(2, 0, 0, 0),
+                Background = Brushes.Transparent,
+                Child = icon,
+                ToolTip = tooltip,
+                Cursor = Cursors.Hand,
+            };
+            System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(btn, true);
+            btn.MouseEnter += (_, _) =>
+            {
+                btn.Background = Palette.Brush(isClose ? Color.FromRgb(0xE8, 0x11, 0x23) : this.palette.NavHoverBackground);
+                icon.Foreground = Palette.Brush(isClose ? Colors.White : this.palette.Primary);
+            };
+            btn.MouseLeave += (_, _) =>
+            {
+                btn.Background = Brushes.Transparent;
+                icon.Foreground = Palette.Brush(this.palette.Secondary);
+            };
+            btn.MouseLeftButtonUp += (_, args) =>
+            {
+                args.Handled = true;
+                onClick();
+            };
+            return btn;
+        }
+
+        controls.Children.Add(CaptionBtn("\uE921", L("Minimize"), () => this.WindowState = WindowState.Minimized));
+        controls.Children.Add(CaptionBtn("\uE922", L("Maximize"), () =>
+            this.WindowState = this.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized));
+        controls.Children.Add(CaptionBtn("\uE8BB", L("Close"), this.Close, isClose: true));
+
+        DockPanel.SetDock(controls, Dock.Right);
+        bar.Children.Add(controls);
+        return bar;
+    }
+
+    private IEnumerable<Pane> MonitorPanes() => new[]
+    {
         new Pane("usageSpend", L("tab_usage_spend"), "\uE9D2"),
         new Pane("accounts", L("windows_tab_accounts"), "\uE77B"),
         new Pane("resetWatch", L("windows_tab_reset_watch"), "\uE823"),
+    };
+
+    private IEnumerable<Pane> PreferencePanes() => new[]
+    {
+        new Pane("general", L("tab_general"), "\uE713"),
         new Pane("notifications", L("tab_notifications"), "\uEA8F"),
         new Pane("trayAndMenu", L("windows_tab_tray_and_menu"), "\uE7F4"),
         new Pane("advanced", L("tab_advanced"), "\uE9E9"),
-        new Pane("about", L("tab_about"), "\uE946"),
     };
 
     public void Select(string? pane)
@@ -180,77 +335,61 @@ public sealed class SettingsWindow : Window
     private void RebuildSidebar()
     {
         this.palette = Palette.Current;
+        this.sidebarCard.Background = Palette.Brush(this.palette.IsDark
+            ? Color.FromArgb(0x5A, 0x1A, 0x1B, 0x1F)
+            : Color.FromArgb(0x96, 0xF5, 0xF6, 0xF9));
+        this.sidebarCard.BorderBrush = Palette.Brush(this.palette.CardBorder);
+
         if (this.searchField.Parent is Panel oldParent)
         {
             oldParent.Children.Remove(this.searchField);
         }
         this.sidebarRows.Children.Clear();
 
-        // Compact Quo brand header at the top of the sidebar
-        var brand = new StackPanel
+        void AddGroupHeader(string text, string? rightBadge = null, double topMargin = 8)
         {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(16, 4, 16, 14),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        try
-        {
-            var logo = new Image
+            var hdr = new DockPanel { Margin = new Thickness(14, topMargin, 14, 5) };
+            if (!string.IsNullOrEmpty(rightBadge))
             {
-                Source = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/Quo.png")),
-                Width = 20,
-                Height = 20,
-                Margin = new Thickness(0, 0, 9, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            RenderOptions.SetBitmapScalingMode(logo, BitmapScalingMode.HighQuality);
-            brand.Children.Add(logo);
+                var badge = new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Background = Palette.Brush(this.palette.Fill),
+                    Padding = new Thickness(6, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = MenuElements.Text(rightBadge!, Typography.Caption - 1.5, this.palette.Tertiary),
+                };
+                DockPanel.SetDock(badge, Dock.Right);
+                hdr.Children.Add(badge);
+            }
+            hdr.Children.Add(MenuElements.Text(text, Typography.Caption - 0.5, this.palette.Tertiary, FontWeights.SemiBold));
+            this.sidebarRows.Children.Add(hdr);
         }
-        catch (IOException)
-        {
-        }
-        brand.Children.Add(MenuElements.Text("Quo", 15, this.palette.Primary, FontWeights.SemiBold));
-        var verBadge = new Border
-        {
-            CornerRadius = new CornerRadius(4),
-            Background = Palette.Brush(this.palette.Fill),
-            Padding = new Thickness(5, 1, 5, 1),
-            Margin = new Thickness(7, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = MenuElements.Text($"v{AppController.Version}", Typography.Caption - 1, this.palette.Tertiary),
-        };
-        brand.Children.Add(verBadge);
-        this.sidebarRows.Children.Add(brand);
 
-        foreach (var pane in this.AppPanes())
+        // Group 1: Monitor
+        AddGroupHeader(L("windows_nav_group_monitor"), topMargin: 2);
+        foreach (var pane in this.MonitorPanes())
         {
             this.sidebarRows.Children.Add(this.NavRow(pane.Key, pane.Title, pane.Glyph));
         }
 
-        this.sidebarRows.Children.Add(new Border
+        // Group 2: Preferences
+        AddGroupHeader(L("windows_nav_group_preferences"), topMargin: 12);
+        foreach (var pane in this.PreferencePanes())
         {
-            Height = 1,
-            Background = Palette.Brush(this.palette.CardDivider),
-            Margin = new Thickness(16, 12, 16, 10),
-        });
+            this.sidebarRows.Children.Add(this.NavRow(pane.Key, pane.Title, pane.Glyph));
+        }
 
+        // Group 3: Providers
         var catalog = this.controller.Store.Catalog.ToList();
-        // Preserve config.json ordering so drag-to-reorder stays in sync with the main panel switcher.
-        var enabled = catalog
-            .Where(entry => entry.Enabled)
-            .ToList();
+        var enabled = catalog.Where(entry => entry.Enabled).ToList();
         var disabledAll = catalog.Where(entry => !entry.Enabled).ToList();
         var disabledMainstream = disabledAll
             .Where(entry => IsMainstream(entry.Provider))
             .OrderBy(entry => MainstreamRank[entry.Provider])
             .ToList();
 
-        var header = new DockPanel { Margin = new Thickness(16, 2, 16, 6) };
-        var count = MenuElements.Text(L("providers_on_count", enabled.Count), Typography.Footnote, this.palette.Tertiary);
-        DockPanel.SetDock(count, Dock.Right);
-        header.Children.Add(count);
-        header.Children.Add(MenuElements.Text(L("tab_providers"), Typography.Footnote, this.palette.Secondary, FontWeights.SemiBold));
-        this.sidebarRows.Children.Add(header);
+        AddGroupHeader(L("tab_providers"), enabled.Count > 0 ? $"{enabled.Count}" : null, topMargin: 14);
 
         foreach (var entry in enabled)
         {
@@ -262,7 +401,7 @@ public sealed class SettingsWindow : Window
             this.sidebarRows.Children.Add(this.AddProvidersExpander(disabledMainstream.Count));
             if (this.inactiveExpanded)
             {
-                this.searchField.Margin = new Thickness(12, 4, 12, 6);
+                this.searchField.Margin = new Thickness(10, 4, 10, 6);
                 this.sidebarRows.Children.Add(this.searchField);
 
                 var query = this.search.Text.Trim();
@@ -296,7 +435,7 @@ public sealed class SettingsWindow : Window
                 if (inactiveList.Count == 0)
                 {
                     var none = MenuElements.Text(L("No matching providers"), Typography.Footnote, this.palette.Secondary);
-                    none.Margin = new Thickness(18, 4, 12, 4);
+                    none.Margin = new Thickness(16, 4, 12, 4);
                     this.sidebarRows.Children.Add(none);
                 }
 
@@ -307,7 +446,7 @@ public sealed class SettingsWindow : Window
                         : L("windows_show_all_providers", disabledAll.Count);
                     var toggleAll = new Border
                     {
-                        CornerRadius = new CornerRadius(5),
+                        CornerRadius = new CornerRadius(7),
                         Margin = new Thickness(10, 4, 10, 2),
                         Padding = new Thickness(10, 6, 10, 6),
                         Background = Brushes.Transparent,
@@ -332,6 +471,24 @@ public sealed class SettingsWindow : Window
             text.Margin = new Thickness(16, 4, 12, 0);
             this.sidebarRows.Children.Add(text);
         }
+
+        // Docked bottom footer: About entry + quick refresh button
+        this.sidebarFooterHost.BorderBrush = Palette.Brush(this.palette.CardDivider);
+        this.sidebarFooterHost.BorderThickness = new Thickness(0, 1, 0, 0);
+        this.sidebarFooterHost.Padding = new Thickness(0, 6, 0, 8);
+        var footerGrid = new Grid();
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var aboutRow = this.NavRow("about", L("tab_about"), "\uE946");
+        footerGrid.Children.Add(aboutRow);
+
+        var refreshBtn = this.GhostIconButton("\uE72C", L("Refresh"), () => this.controller.Refresh());
+        refreshBtn.Margin = new Thickness(0, 0, 10, 0);
+        Grid.SetColumn(refreshBtn, 1);
+        footerGrid.Children.Add(refreshBtn);
+
+        this.sidebarFooterHost.Child = footerGrid;
     }
 
     private FrameworkElement AddProvidersExpander(int mainstreamCount)
@@ -451,9 +608,9 @@ public sealed class SettingsWindow : Window
         {
             Text = glyph,
             FontFamily = Typography.Symbols,
-            FontSize = 15,
-            Foreground = Palette.Brush(selected ? this.palette.AccentText : this.palette.Secondary),
-            Width = 20,
+            FontSize = 14,
+            Foreground = Palette.Brush(selected ? this.palette.Primary : this.palette.Secondary),
+            Width = 22,
             TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -465,26 +622,45 @@ public sealed class SettingsWindow : Window
     {
         var key = "provider:" + entry.Provider;
         var selected = this.selection == key;
+        var brand = CardModelBuilder.BrandColor(entry);
         var foreground = selected || entry.Enabled ? this.palette.Primary : this.palette.Secondary;
         var icon = new Image
         {
-            Source = ProviderIcons.Template(entry.IconResourceName, foreground),
-            Width = 16,
-            Height = 16,
+            Source = ProviderIcons.Template(entry.IconResourceName, entry.Enabled || selected ? brand : this.palette.Secondary),
+            Width = 14,
+            Height = 14,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        var iconHost = new Border { Width = 20, Height = 20, Child = icon };
-        FrameworkElement? dot = null;
-        if (entry.Enabled && this.S.StatusChecksEnabled)
+        var iconBg = entry.Enabled
+            ? Color.FromArgb(this.palette.IsDark ? (byte)0x26 : (byte)0x18, brand.R, brand.G, brand.B)
+            : this.palette.Fill;
+        var iconHost = new Border
         {
-            dot = new System.Windows.Shapes.Ellipse
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(6),
+            Background = Palette.Brush(iconBg),
+            Child = icon,
+        };
+
+        // Live compact quota/balance pill on the right instead of a generic green dot.
+        FrameworkElement? trailing = null;
+        if (entry.Enabled)
+        {
+            var badgeInfo = this.ProviderSidebarMetricBadge(entry);
+            if (badgeInfo is { } info)
             {
-                Width = 6,
-                Height = 6,
-                Fill = Palette.Brush(StatusDotColor(this.controller.Store.Payload(entry.Provider)?.Status?.Indicator ?? "none")),
-            };
+                trailing = MenuElements.Text(
+                    info.Text,
+                    Typography.Caption - 0.5,
+                    info.IsLow ? this.palette.Error : this.palette.Secondary,
+                    info.IsLow ? FontWeights.SemiBold : FontWeights.Normal);
+            }
         }
-        var row = (Border)this.SidebarRow(key, entry.DisplayName, iconHost, dot, foreground);
-        row.Opacity = entry.Enabled || selected ? 1 : 0.72;
+
+        var row = (Border)this.SidebarRow(key, entry.DisplayName, iconHost, trailing, foreground);
+        row.Opacity = entry.Enabled || selected ? 1 : 0.68;
         var menu = new ContextMenu();
         var toggle = new MenuItem { Header = L(entry.Enabled ? "Disable" : "Enable") };
         toggle.Click += async (_, _) => await this.SetProviderEnabled(entry, !entry.Enabled);
@@ -591,73 +767,126 @@ public sealed class SettingsWindow : Window
         return row;
     }
 
-    private static Color StatusDotColor(string? indicator) => indicator switch
+    private (string Text, bool IsLow)? ProviderSidebarMetricBadge(ProviderCatalogEntry entry)
     {
-        "none" => Color.FromRgb(0x34, 0xC7, 0x59),
-        "minor" => Color.FromRgb(0xFF, 0xCC, 0x00),
-        "major" => Color.FromRgb(0xFF, 0x95, 0x00),
-        "critical" => Color.FromRgb(0xFF, 0x3B, 0x30),
-        _ => Color.FromRgb(0x8E, 0x8E, 0x93),
-    };
+        var store = this.controller.Store;
+        ProviderPayload? payload = null;
+        if (entry.Provider == "codex" && store.DiskCodexAccountId() is { } diskId)
+        {
+            payload = store.PayloadForAccount("codex", diskId);
+        }
+        payload ??= store.Payload(entry.Provider);
+        var usage = payload?.Usage;
+        if (usage == null)
+        {
+            return null;
+        }
+        if (entry.BalanceOnly)
+        {
+            var desc = usage.Primary?.ResetDescription;
+            if (!string.IsNullOrWhiteSpace(desc))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(desc, @"[¥$]\s*[0-9]+(?:\.[0-9]+)?");
+                if (m.Success)
+                {
+                    return (m.Value.Replace(" ", ""), false);
+                }
+            }
+            return null;
+        }
+        var primary = usage.Primary;
+        var secondary = usage.Secondary;
+        if (primary != null && secondary == null && primary.WindowMinutes is >= 7200)
+        {
+            secondary = primary;
+            primary = null;
+        }
+        double? remaining = null;
+        if (entry.Provider == "antigravity" && usage.ExtraRateWindows is { Count: > 0 } extras)
+        {
+            var gemini = extras.FirstOrDefault(e => e.Window != null && e.UsageKnown && e.Title.Contains("gemini", StringComparison.OrdinalIgnoreCase));
+            remaining = gemini?.Window?.RemainingPercent;
+        }
+        remaining ??= primary?.RemainingPercent ?? secondary?.RemainingPercent;
+        if (remaining is { } pct)
+        {
+            var rounded = (int)Math.Round(Math.Clamp(pct, 0, 100));
+            return ($"{rounded}%", rounded <= 10);
+        }
+        return null;
+    }
 
-    /// Win11 NavigationView item: subtle rounded fill + 3px left accent pill when selected.
+    /// Linear / Raycast floating pill sidebar item (no legacy Windows vertical accent bar).
     private FrameworkElement SidebarRow(string key, string title, FrameworkElement icon, FrameworkElement? trailing, Color? textColor = null)
     {
         var selected = this.selection == key;
-        var grid = new Grid { Height = 36 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+        var grid = new Grid { Height = 34 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        if (selected)
-        {
-            var pill = new Border
-            {
-                Width = 3,
-                Height = 16,
-                CornerRadius = new CornerRadius(1.5),
-                Background = Palette.Brush(this.palette.Accent),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            grid.Children.Add(pill);
-        }
-
-        icon.Margin = new Thickness(6, 0, 10, 0);
+        icon.Margin = new Thickness(9, 0, 9, 0);
         icon.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(icon, 1);
+        Grid.SetColumn(icon, 0);
         grid.Children.Add(icon);
 
         var label = MenuElements.Text(
             title,
-            Typography.Body,
-            textColor ?? this.palette.Primary,
-            selected ? FontWeights.SemiBold : FontWeights.Normal);
+            Typography.Footnote + 1,
+            selected ? this.palette.Primary : (textColor ?? this.palette.Secondary),
+            selected ? FontWeights.Medium : FontWeights.Normal);
         label.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(label, 2);
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(label, 1);
         grid.Children.Add(label);
 
         if (trailing != null)
         {
             trailing.Margin = new Thickness(6, 0, 10, 0);
             trailing.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(trailing, 3);
+            Grid.SetColumn(trailing, 2);
             grid.Children.Add(trailing);
         }
 
+        var selectedBg = this.palette.IsDark
+            ? Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0xF8, 0xFF, 0xFF, 0xFF);
+        var selectedBorder = this.palette.IsDark
+            ? Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x18, 0x00, 0x00, 0x00);
+
         var row = new Border
         {
-            CornerRadius = new CornerRadius(5),
-            Margin = new Thickness(8, 1, 8, 1),
-            Background = selected ? Palette.Brush(this.palette.NavSelectionBackground) : Brushes.Transparent,
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(8, 1.5, 8, 1.5),
+            Background = selected ? Palette.Brush(selectedBg) : Brushes.Transparent,
+            BorderBrush = selected ? Palette.Brush(selectedBorder) : Brushes.Transparent,
+            BorderThickness = new Thickness(1),
             Child = grid,
             Cursor = Cursors.Hand,
         };
+        if (selected && !this.palette.IsDark)
+        {
+            row.Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 6,
+                ShadowDepth = 1,
+                Opacity = 0.05,
+            };
+        }
         if (!selected)
         {
-            row.MouseEnter += (_, _) => row.Background = Palette.Brush(this.palette.NavHoverBackground);
-            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+            row.MouseEnter += (_, _) =>
+            {
+                row.Background = Palette.Brush(this.palette.NavHoverBackground);
+                label.Foreground = Palette.Brush(this.palette.Primary);
+            };
+            row.MouseLeave += (_, _) =>
+            {
+                row.Background = Brushes.Transparent;
+                label.Foreground = Palette.Brush(textColor ?? this.palette.Secondary);
+            };
         }
         row.MouseLeftButtonUp += (_, args) =>
         {
