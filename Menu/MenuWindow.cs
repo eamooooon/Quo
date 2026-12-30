@@ -732,7 +732,7 @@ public sealed class MenuWindow : Window
                     L("windows_account_cli_confirm_title", activeAcc?.ShortLabel ?? ""),
                     Typography.Caption,
                     palette.Primary,
-                    FontWeights.SemiBold,
+                    FontWeights.Normal,
                     wrapping: TextWrapping.Wrap);
                 popStack.Children.Add(titleLine);
 
@@ -779,8 +779,10 @@ public sealed class MenuWindow : Window
                 var okText = MenuElements.Text(L("windows_account_cli_confirm_ok"), Typography.Caption - 1, Colors.White, FontWeights.Medium);
                 okText.HorizontalAlignment = HorizontalAlignment.Center;
                 okText.VerticalAlignment = VerticalAlignment.Center;
-                var okBg = palette.Accent;
-                var okHoverBg = Color.FromArgb(0xDD, okBg.R, okBg.G, okBg.B);
+                var okBg = this.controller.Store.Entry(provider) is { } providerEntry
+                    ? CardModelBuilder.BrandColor(providerEntry)
+                    : palette.Accent;
+                var okHoverBg = Color.FromArgb(0xDC, okBg.R, okBg.G, okBg.B);
                 var okBtn = new Border
                 {
                     Height = 26,

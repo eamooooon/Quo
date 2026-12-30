@@ -19,7 +19,7 @@ public static class AntigravityLogin
 {
     public sealed record Result(bool Success, string? Email, AntigravityApiClient.OAuthCredentials? Credentials, string? Error);
 
-    public static async Task<Result> RunAsync(TimeSpan timeout)
+    public static async Task<Result> RunAsync(TimeSpan timeout, Action<string>? onAuthUrlReady = null)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -34,6 +34,7 @@ public static class AntigravityLogin
             {
                 return new Result(false, null, null, urlError ?? "Antigravity OAuth client is not configured.");
             }
+            onAuthUrlReady?.Invoke(url);
 
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 

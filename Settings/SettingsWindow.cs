@@ -2029,6 +2029,17 @@ public sealed class SettingsWindow : Window
             var entryId = entry.Provider;
             var isAddingHere = string.Equals(this.inlineAddProvider, entryId, StringComparison.OrdinalIgnoreCase);
 
+            var groupRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (entry.Provider == "antigravity" && store.IsAntigravityLoginRunning && !string.IsNullOrEmpty(store.PendingAntigravityLoginUrl))
+            {
+                var loginUrl = store.PendingAntigravityLoginUrl!;
+                var copyBtn = this.PillActionButton(L("windows_copy_login_link"), "\uE8C8", () =>
+                {
+                    try { Clipboard.SetText(loginUrl); } catch { }
+                });
+                copyBtn.Margin = new Thickness(0, 0, 6, 0);
+                groupRight.Children.Add(copyBtn);
+            }
             var addAction = this.PillActionButton(
                 entry.Provider == "antigravity" && store.IsAntigravityLoginRunning
                     ? L("windows_antigravity_login_waiting")
@@ -2046,8 +2057,9 @@ public sealed class SettingsWindow : Window
                 },
                 ghost: true,
                 enabled: !(entry.Provider == "antigravity" && store.IsAntigravityLoginRunning));
-            DockPanel.SetDock(addAction, Dock.Right);
-            groupHeader.Children.Add(addAction);
+            groupRight.Children.Add(addAction);
+            DockPanel.SetDock(groupRight, Dock.Right);
+            groupHeader.Children.Add(groupRight);
 
             var groupLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             groupLeft.Children.Add(new Image
@@ -2647,7 +2659,7 @@ public sealed class SettingsWindow : Window
             L("windows_account_cli_confirm_title", acc.ShortLabel),
             Typography.Caption,
             this.palette.Primary,
-            FontWeights.SemiBold,
+            FontWeights.Normal,
             wrapping: TextWrapping.Wrap));
         var hint = MenuElements.Text(
             L("windows_account_cli_confirm_restart"),
@@ -2691,8 +2703,8 @@ public sealed class SettingsWindow : Window
         var okText = MenuElements.Text(L("windows_account_cli_confirm_ok"), Typography.Caption - 1, Colors.White, FontWeights.Medium);
         okText.HorizontalAlignment = HorizontalAlignment.Center;
         okText.VerticalAlignment = VerticalAlignment.Center;
-        var okBg = this.palette.Accent;
-        var okHoverBg = Color.FromArgb(0xDD, okBg.R, okBg.G, okBg.B);
+        var okBg = CardModelBuilder.BrandColor(entry);
+        var okHoverBg = Color.FromArgb(0xDC, okBg.R, okBg.G, okBg.B);
         var okBtn = new Border
         {
             Height = 26,
@@ -2863,6 +2875,17 @@ public sealed class SettingsWindow : Window
         {
             var running = store.IsAntigravityLoginRunning;
             var subtitle = running ? L("windows_antigravity_login_waiting") : "Google OAuth";
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (running && !string.IsNullOrEmpty(store.PendingAntigravityLoginUrl))
+            {
+                var loginUrl = store.PendingAntigravityLoginUrl!;
+                var copyBtn = FormBuilder.BuildPillButton(this.palette, L("windows_copy_login_link"), "\uE8C8", () =>
+                {
+                    try { Clipboard.SetText(loginUrl); } catch { }
+                });
+                copyBtn.Margin = new Thickness(0, 0, 8, 0);
+                actions.Children.Add(copyBtn);
+            }
             var addBtn = FormBuilder.BuildPillButton(
                 this.palette,
                 running ? L("windows_antigravity_login_waiting") : L("windows_account_add"),
@@ -2870,7 +2893,8 @@ public sealed class SettingsWindow : Window
                 () => this.controller.RunLogin(entry),
                 accent: true,
                 enabled: !running);
-            section.Row(L("windows_account_add"), subtitle, addBtn);
+            actions.Children.Add(addBtn);
+            section.Row(L("windows_account_add"), subtitle, actions);
         }
         else
         {

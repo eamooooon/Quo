@@ -935,15 +935,21 @@ public sealed class UsageStore
     }
 
     public bool IsAntigravityLoginRunning { get; private set; }
+    public string? PendingAntigravityLoginUrl { get; private set; }
 
     /// Google loopback login for Antigravity; refreshes on success so the OAuth strategy takes over.
     public async Task<AntigravityLogin.Result> AntigravityLoginAsync()
     {
         this.IsAntigravityLoginRunning = true;
+        this.PendingAntigravityLoginUrl = null;
         this.NotifyChanged();
         try
         {
-            var result = await AntigravityLogin.RunAsync(TimeSpan.FromMinutes(2));
+            var result = await AntigravityLogin.RunAsync(TimeSpan.FromMinutes(2), url =>
+            {
+                this.PendingAntigravityLoginUrl = url;
+                this.NotifyChanged();
+            });
             if (result.Success && result.Credentials != null)
             {
                 this.accounts.UpsertAccount(new AccountStore.ProviderAccount
@@ -961,6 +967,7 @@ public sealed class UsageStore
         finally
         {
             this.IsAntigravityLoginRunning = false;
+            this.PendingAntigravityLoginUrl = null;
             this.NotifyChanged();
         }
     }
