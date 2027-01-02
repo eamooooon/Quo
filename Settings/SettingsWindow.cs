@@ -2639,15 +2639,7 @@ public sealed class SettingsWindow : Window
             renameBtn.Margin = new Thickness(0, 0, 2, 0);
             controls.Children.Add(renameBtn);
 
-            var delBtn = this.GhostIconButton("\uE74D", L("windows_account_delete"), () =>
-            {
-                if (this.editingAccountId == targetId)
-                {
-                    this.editingAccountId = null;
-                }
-                store.RemoveAccount(entry.Provider, targetId);
-                this.ShowPane();
-            }, danger: true);
+            var delBtn = this.BuildAccountDeleteConfirmButton(entry, acc, targetId);
             controls.Children.Add(delBtn);
         }
         DockPanel.SetDock(controls, Dock.Right);
@@ -2853,6 +2845,188 @@ public sealed class SettingsWindow : Window
         }
 
         return host;
+    }
+
+    private FrameworkElement BuildAccountDeleteConfirmButton(
+        ProviderCatalogEntry entry,
+        CodexBar.Windows.Native.AccountStore.ProviderAccount acc,
+        string targetId)
+    {
+        var store = this.controller.Store;
+        var baseColor = this.palette.Secondary;
+        var hoverColor = Color.FromRgb(0xE0, 0x3E, 0x3E);
+        var hoverBg = Color.FromArgb(0x1E, 0xE0, 0x3E, 0x3E);
+
+        var icon = new TextBlock
+        {
+            Text = "\uE74D",
+            FontFamily = Typography.Symbols,
+            FontSize = 13,
+            Foreground = Palette.Brush(baseColor),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var trigger = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(6),
+            Background = Brushes.Transparent,
+            Child = icon,
+            ToolTip = L("windows_account_delete"),
+            Cursor = Cursors.Hand,
+        };
+
+        var glassBg = WindowEffects.SupportsSystemBackdrop
+            ? Color.FromArgb(this.palette.IsDark ? (byte)0x18 : (byte)0x28, this.palette.IsDark ? (byte)0x1E : (byte)0xFF, this.palette.IsDark ? (byte)0x1E : (byte)0xFF, this.palette.IsDark ? (byte)0x22 : (byte)0xFF)
+            : Color.FromArgb(0xE6, this.palette.IsDark ? (byte)0x24 : (byte)0xFA, this.palette.IsDark ? (byte)0x24 : (byte)0xFA, this.palette.IsDark ? (byte)0x28 : (byte)0xFC);
+
+        var confirmPopup = new Popup
+        {
+            PlacementTarget = trigger,
+            Placement = PlacementMode.Custom,
+            StaysOpen = false,
+            AllowsTransparency = true,
+            PopupAnimation = PopupAnimation.Fade,
+            CustomPopupPlacementCallback = (popupSize, targetSize, _) => new[]
+            {
+                new CustomPopupPlacement(new Point(targetSize.Width - popupSize.Width, targetSize.Height + 6), PopupPrimaryAxis.Horizontal),
+            },
+        };
+
+        var popStack = new StackPanel { Width = 160 };
+        popStack.Children.Add(MenuElements.Text(
+            L("windows_account_delete_confirm_title", acc.ShortLabel),
+            Typography.Caption,
+            this.palette.Primary,
+            FontWeights.Normal,
+            wrapping: TextWrapping.Wrap));
+        var hint = MenuElements.Text(
+            L("windows_account_delete_confirm_detail"),
+            Typography.Caption - 1,
+            this.palette.Secondary,
+            wrapping: TextWrapping.Wrap);
+        hint.Margin = new Thickness(0, 3, 0, 0);
+        popStack.Children.Add(hint);
+
+        var btnGrid = new UniformGrid
+        {
+            Rows = 1,
+            Columns = 2,
+            Margin = new Thickness(0, 10, 0, 0),
+        };
+        var cancelBg = this.palette.IsDark
+            ? Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF);
+        var cancelText = MenuElements.Text(L("windows_account_cancel"), Typography.Caption - 1, this.palette.Secondary);
+        cancelText.HorizontalAlignment = HorizontalAlignment.Center;
+        cancelText.VerticalAlignment = VerticalAlignment.Center;
+        var cancelBtn = new Border
+        {
+            Height = 26,
+            CornerRadius = new CornerRadius(6),
+            Background = Palette.Brush(cancelBg),
+            BorderBrush = Palette.Brush(this.palette.CardBorder),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            Margin = new Thickness(0, 0, 3, 0),
+            Child = cancelText,
+        };
+        cancelBtn.MouseEnter += (_, _) => cancelBtn.Background = Palette.Brush(this.palette.NavHoverBackground);
+        cancelBtn.MouseLeave += (_, _) => cancelBtn.Background = Palette.Brush(cancelBg);
+        cancelBtn.MouseLeftButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            confirmPopup.IsOpen = false;
+        };
+
+        var delText = MenuElements.Text(L("windows_account_delete"), Typography.Caption - 1, Colors.White, FontWeights.Medium);
+        delText.HorizontalAlignment = HorizontalAlignment.Center;
+        delText.VerticalAlignment = VerticalAlignment.Center;
+        var delBg = Color.FromRgb(0xDC, 0x35, 0x45);
+        var delHoverBg = Color.FromRgb(0xC8, 0x23, 0x33);
+        var delConfirmBtn = new Border
+        {
+            Height = 26,
+            CornerRadius = new CornerRadius(6),
+            Background = Palette.Brush(delBg),
+            Cursor = Cursors.Hand,
+            Margin = new Thickness(3, 0, 0, 0),
+            Child = delText,
+        };
+        delConfirmBtn.MouseEnter += (_, _) => delConfirmBtn.Background = Palette.Brush(delHoverBg);
+        delConfirmBtn.MouseLeave += (_, _) => delConfirmBtn.Background = Palette.Brush(delBg);
+        delConfirmBtn.MouseLeftButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            confirmPopup.IsOpen = false;
+            if (this.editingAccountId == targetId)
+            {
+                this.editingAccountId = null;
+            }
+            store.RemoveAccount(entry.Provider, targetId);
+            this.ShowPane();
+        };
+        btnGrid.Children.Add(cancelBtn);
+        btnGrid.Children.Add(delConfirmBtn);
+        popStack.Children.Add(btnGrid);
+
+        confirmPopup.Child = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = Palette.Brush(glassBg),
+            BorderBrush = Palette.Brush(this.palette.CardBorder),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 9, 10, 9),
+            Child = popStack,
+        };
+        confirmPopup.Opened += (_, _) => WindowEffects.ApplyAcrylicToPopup(confirmPopup, this.palette.IsDark);
+
+        var pressedWhileClosed = false;
+        trigger.MouseEnter += (_, _) =>
+        {
+            trigger.Background = Palette.Brush(hoverBg);
+            icon.Foreground = Palette.Brush(hoverColor);
+        };
+        trigger.MouseLeave += (_, _) =>
+        {
+            pressedWhileClosed = false;
+            if (!confirmPopup.IsOpen)
+            {
+                trigger.Background = Brushes.Transparent;
+                icon.Foreground = Palette.Brush(baseColor);
+            }
+        };
+        confirmPopup.Closed += (_, _) =>
+        {
+            trigger.Background = Brushes.Transparent;
+            icon.Foreground = Palette.Brush(baseColor);
+        };
+        trigger.PreviewMouseLeftButtonDown += (_, args) =>
+        {
+            if (!confirmPopup.IsOpen)
+            {
+                pressedWhileClosed = true;
+                args.Handled = true;
+            }
+            else
+            {
+                pressedWhileClosed = false;
+                confirmPopup.IsOpen = false;
+                args.Handled = true;
+            }
+        };
+        trigger.PreviewMouseLeftButtonUp += (_, args) =>
+        {
+            if (pressedWhileClosed)
+            {
+                pressedWhileClosed = false;
+                args.Handled = true;
+                confirmPopup.IsOpen = true;
+            }
+        };
+
+        return trigger;
     }
 
     private FrameworkElement BuildCodexSwitchConfirmButton(

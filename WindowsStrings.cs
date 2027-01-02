@@ -239,6 +239,8 @@ internal static class WindowsStrings
         ["windows_account_cli_confirm_ok"] = ("Confirm", "确认", "確認"),
         ["windows_account_cli_switched"] = ("Switched local Codex login to %@", "已切换 Codex 本机登录为 %@", "已切換 Codex 本機登入為 %@"),
         ["windows_account_cli_switch_failed"] = ("Failed to switch local Codex login: %@", "切换 Codex 本机登录失败：%@", "切換 Codex 本機登入失敗：%@"),
+        ["windows_account_delete_confirm_title"] = ("Remove %@?", "确认删除 %@？", "確認刪除 %@？"),
+        ["windows_account_delete_confirm_detail"] = ("Only removes it from Quo; local sign-in stays intact.", "仅从 Quo 移除，不会影响本机登录。", "僅從 Quo 移除，不會影響本機登入。"),
         ["windows_copy_login_link"] = ("Copy link", "复制链接", "複製連結"),
         ["windows_copied"] = ("Copied", "已复制", "已複製"),
         ["windows_nav_group_monitor"] = ("Monitor", "监控", "監控"),
